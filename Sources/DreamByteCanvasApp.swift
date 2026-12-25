@@ -700,6 +700,7 @@ private struct DrawingEditorView: View {
                     Image(uiImage: image).resizable().scaledToFit().allowsHitTesting(false)
                 }
                 Canvas { context, size in
+                    context.scaleBy(x:size.width/CGFloat(max(project.width,1)),y:size.height/CGFloat(max(project.height,1)))
                     for stroke in backgroundStrokes + strokes {
                         context.blendMode = stroke.erased ? .clear : .normal
                         context.stroke(stroke.path, with: .color(stroke.color.opacity(stroke.opacity)), style: StrokeStyle(lineWidth: stroke.width, lineCap: .round, lineJoin: .round))
@@ -715,9 +716,13 @@ private struct DrawingEditorView: View {
                             undoStack.append(strokes)
                             redoStack.removeAll()
                             let erase = tool == .eraser
-                            activeStroke = Stroke(points: [value.location], color: erase ? .white : color, width: erase ? brushSize * 2.4 : brushSize, erased: erase, opacity: opacity / 100)
+                            let scale = Double(project.width) / Double(max(proxy.size.width - 16, 1))
+                            let documentPoint = CGPoint(x:value.location.x * CGFloat(scale),y:value.location.y * CGFloat(Double(project.height) / Double(max(proxy.size.height - 16, 1))))
+                            activeStroke = Stroke(points: [documentPoint], color: erase ? .white : color, width: CGFloat(erase ? brushSize * 2.4 * scale : brushSize * scale), erased: erase, opacity: opacity / 100)
                         } else {
-                            activeStroke?.points.append(value.location)
+                            let scaleX = CGFloat(project.width) / max(proxy.size.width - 16, 1)
+                            let scaleY = CGFloat(project.height) / max(proxy.size.height - 16, 1)
+                            activeStroke?.points.append(CGPoint(x:value.location.x * scaleX,y:value.location.y * scaleY))
                         }
                     }
                     .onEnded { _ in
