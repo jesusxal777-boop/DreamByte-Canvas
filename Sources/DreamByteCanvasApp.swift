@@ -51,6 +51,7 @@ private struct Stroke: Identifiable {
     var color: Color
     var width: CGFloat
     var erased: Bool = false
+    var opacity: Double = 1
 
     var path: Path {
         var path = Path()
@@ -127,6 +128,13 @@ struct DreamByteRootView: View {
         }
         .background(DBTheme.navy.ignoresSafeArea())
         .tint(DBTheme.blue)
+        .onAppear {
+            if let saved = UserDefaults.standard.string(forKey: "dreambyte.canvas.surface"),
+               let style = SurfaceStyle(rawValue: saved) { surfaceStyle = style }
+        }
+        .onChange(of: surfaceStyle) { _, newValue in
+            UserDefaults.standard.set(newValue.rawValue, forKey: "dreambyte.canvas.surface")
+        }
         .sheet(isPresented: $showNewCanvas) {
             NewCanvasSheet { preset in
                 let project = CanvasProject(name: "Untitled Artwork", width: preset.width, height: preset.height)
@@ -565,12 +573,15 @@ private struct DrawingEditorView: View {
         GeometryReader { proxy in
             ZStack {
                 Color.white
+                if let image = project.preview {
+                    Image(uiImage: image).resizable().scaledToFit().allowsHitTesting(false)
+                }
                 Canvas { context, size in
                     for stroke in strokes {
-                        context.stroke(stroke.path, with: .color(stroke.color.opacity(stroke.erased ? 1 : opacity / 100)), style: StrokeStyle(lineWidth: stroke.width, lineCap: .round, lineJoin: .round))
+                        context.stroke(stroke.path, with: .color(stroke.color.opacity(stroke.opacity)), style: StrokeStyle(lineWidth: stroke.width, lineCap: .round, lineJoin: .round))
                     }
                     if let activeStroke {
-                        context.stroke(activeStroke.path, with: .color(activeStroke.color.opacity(opacity / 100)), style: StrokeStyle(lineWidth: activeStroke.width, lineCap: .round, lineJoin: .round))
+                        context.stroke(activeStroke.path, with: .color(activeStroke.color.opacity(activeStroke.opacity)), style: StrokeStyle(lineWidth: activeStroke.width, lineCap: .round, lineJoin: .round))
                     }
                 }
                 .gesture(DragGesture(minimumDistance: 0)
@@ -579,7 +590,7 @@ private struct DrawingEditorView: View {
                             undoStack.append(strokes)
                             redoStack.removeAll()
                             let erase = tool == .eraser
-                            activeStroke = Stroke(points: [value.location], color: erase ? .white : color, width: erase ? brushSize * 2.4 : brushSize, erased: erase)
+                            activeStroke = Stroke(points: [value.location], color: erase ? .white : color, width: erase ? brushSize * 2.4 : brushSize, erased: erase, opacity: opacity / 100)
                         } else {
                             activeStroke?.points.append(value.location)
                         }
@@ -628,7 +639,7 @@ private struct DrawingEditorView: View {
         let renderer = ImageRenderer(content:
             Canvas { context, _ in
                 for stroke in strokes {
-                    context.stroke(stroke.path, with: .color(stroke.color), style: StrokeStyle(lineWidth: stroke.width, lineCap: .round, lineJoin: .round))
+                    context.stroke(stroke.path, with: .color(stroke.color.opacity(stroke.opacity)), style: StrokeStyle(lineWidth: stroke.width, lineCap: .round, lineJoin: .round))
                 }
             }
             .frame(width: CGFloat(project.width), height: CGFloat(project.height))
@@ -639,7 +650,7 @@ private struct DrawingEditorView: View {
         let data: Data?
         switch format {
         case "jpg": data = image.jpegData(compressionQuality: 0.92)
-        case "tiff": data = image.pngData()
+        case "tiff": data = image.tiffRepresentation
         case "pdf":
             let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: image.size.width, height: image.size.height))
             data = pdf.pdfData { context in
