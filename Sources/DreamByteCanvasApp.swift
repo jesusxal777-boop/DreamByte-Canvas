@@ -67,8 +67,9 @@ private enum CanvasStore {
  static func loadStrokes(_ id:UUID, width:Int, height:Int)->[Stroke] {
   if let document = try? CanvasDocumentStore.load(id:id),
      let layer = document.layers.first(where:{$0.id == document.selectedLayerID}) ?? document.layers.first {
+   guard layer.isVisible else{return []}
    return layer.strokes.map { item in
-    var stroke=Stroke(points:item.points.map{CGPoint(x:$0.x*Double(width),y:$0.y*Double(height))},color:Color(red:item.red,green:item.green,blue:item.blue).opacity(item.alpha),width:CGFloat(item.width),erased:item.isEraser,opacity:item.opacity)
+    var stroke=Stroke(points:item.points.map{CGPoint(x:$0.x*Double(width),y:$0.y*Double(height))},color:Color(red:item.red,green:item.green,blue:item.blue).opacity(item.alpha),width:CGFloat(item.width),erased:item.isEraser,opacity:item.opacity*layer.opacity)
     stroke.id=item.id
     return stroke
    }
