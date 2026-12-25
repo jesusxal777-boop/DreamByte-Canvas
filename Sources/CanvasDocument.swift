@@ -62,13 +62,25 @@ struct CanvasLayer: Codable, Identifiable {
     var isVisible: Bool
     var opacity: Double
     var strokes: [CanvasDocumentStroke]
+    // Optional so older .cnvs documents (without these keys) still decode.
+    var isLocked: Bool?
+    var alphaLock: Bool?
+    var clippingMask: Bool?
 
-    init(id: UUID = UUID(), name: String, isVisible: Bool = true, opacity: Double = 1, strokes: [CanvasDocumentStroke] = []) {
+    var locked: Bool { isLocked ?? false }
+    var alphaLocked: Bool { alphaLock ?? false }
+    var isClippingMask: Bool { clippingMask ?? false }
+
+    init(id: UUID = UUID(), name: String, isVisible: Bool = true, opacity: Double = 1, strokes: [CanvasDocumentStroke] = [],
+         isLocked: Bool? = nil, alphaLock: Bool? = nil, clippingMask: Bool? = nil) {
         self.id = id
         self.name = name
         self.isVisible = isVisible
         self.opacity = min(1, max(0, opacity))
         self.strokes = strokes
+        self.isLocked = isLocked
+        self.alphaLock = alphaLock
+        self.clippingMask = clippingMask
     }
 }
 
@@ -84,13 +96,17 @@ struct CanvasDocumentStroke: Codable, Identifiable {
     var opacity: Double
     var brush: String
     var isEraser: Bool
+    // Optional so older .cnvs documents still decode. True for ColorDrop fills.
+    var isFilled: Bool?
 
     init(id: UUID = UUID(), points: [CanvasDocumentPoint], red: Double, green: Double, blue: Double,
-         alpha: Double = 1, width: Double, opacity: Double = 1, brush: String = "pencil", isEraser: Bool = false) {
+         alpha: Double = 1, width: Double, opacity: Double = 1, brush: String = "pencil", isEraser: Bool = false,
+         isFilled: Bool? = nil) {
         self.id = id
         self.points = points
         self.red = red; self.green = green; self.blue = blue; self.alpha = alpha
         self.width = width; self.opacity = opacity; self.brush = brush; self.isEraser = isEraser
+        self.isFilled = isFilled
     }
 }
 
@@ -134,18 +150,26 @@ enum CanvasDocumentStore {
 
     static func save(_ document: inout CanvasDocument) throws {
         document.modifiedAt = Date()
+        let data = try encode(document)
+        try data.write(to: url(for: document.id), options: .atomic)
+    }
+
+    static func encode(_ document: CanvasDocument) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(document)
-        try data.write(to: url(for: document.id), options: .atomic)
+        return try encoder.encode(document)
+    }
+
+    static func decode(_ data: Data) throws -> CanvasDocument {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(CanvasDocument.self, from: data)
     }
 
     static func load(id: UUID) throws -> CanvasDocument {
         let data = try Data(contentsOf: url(for: id))
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(CanvasDocument.self, from: data)
+        return try decode(data)
     }
 
     static func duplicate(_ sourceID: UUID, newID: UUID, newName: String) throws {
