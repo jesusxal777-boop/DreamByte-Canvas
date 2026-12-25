@@ -1,246 +1,608 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 @main
 struct DreamByteCanvasApp: App {
     var body: some Scene {
         WindowGroup {
-            CanvasHomeView()
+            DreamByteRootView()
                 .preferredColorScheme(.dark)
         }
     }
 }
 
-private struct BrushStroke: Identifiable {
+private enum DBTheme {
+    static let navy = Color(red: 0.018, green: 0.035, blue: 0.075)
+    static let panel = Color(red: 0.035, green: 0.075, blue: 0.14)
+    static let blue = Color(red: 0.12, green: 0.48, blue: 1.0)
+    static let ice = Color(red: 0.72, green: 0.91, blue: 1.0)
+    static let line = Color.white.opacity(0.10)
+}
+
+private enum SurfaceStyle: String, CaseIterable, Identifiable {
+    case classic = "Classic", hybrid = "Hybrid", liquid = "Liquid Glass"
+    var id: String { rawValue }
+}
+
+private struct CanvasProject: Identifiable {
+    let id: UUID
+    var name: String
+    var width: Int
+    var height: Int
+    var tint: Color
+    var preview: UIImage?
+    var updated: Date
+
+    init(name: String, width: Int, height: Int, tint: Color = DBTheme.blue, preview: UIImage? = nil) {
+        self.id = UUID()
+        self.name = name
+        self.width = width
+        self.height = height
+        self.tint = tint
+        self.preview = preview
+        self.updated = Date()
+    }
+}
+
+private struct Stroke: Identifiable {
     let id = UUID()
     var points: [CGPoint]
     var color: Color
     var width: CGFloat
+    var erased: Bool = false
 
     var path: Path {
-        var result = Path()
-        guard let first = points.first else { return result }
-        result.move(to: first)
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
         if points.count == 1 {
-            result.addLine(to: CGPoint(x: first.x + 0.1, y: first.y + 0.1))
+            path.addLine(to: CGPoint(x: first.x + 0.2, y: first.y + 0.2))
         } else {
-            for point in points.dropFirst() { result.addLine(to: point) }
+            for point in points.dropFirst() { path.addLine(to: point) }
         }
-        return result
+        return path
     }
 }
 
-private enum CanvasTool: String, CaseIterable {
-    case brush = "Brush"
-    case eraser = "Eraser"
+private enum DrawingTool: String, CaseIterable {
+    case brush = "Brush", smudge = "Smudge", eraser = "Eraser"
+    var symbol: String {
+        switch self {
+        case .brush: return "paintbrush.pointed.fill"
+        case .smudge: return "hand.draw.fill"
+        case .eraser: return "eraser.fill"
+        }
+    }
 }
 
-private enum InterfaceStyle: String, CaseIterable, Identifiable {
-    case classic = "Classic"
-    case hybrid = "Hybrid"
-    case liquid = "Liquid"
-    var id: String { rawValue }
+private struct Preset: Identifiable {
+    let id = UUID()
+    let name: String
+    let width: Int
+    let height: Int
+    let detail: String
+    static let all: [Preset] = [
+        .init(name: "Screen Size", width: 2732, height: 2048, detail: "P3 · Landscape"),
+        .init(name: "Square", width: 2048, height: 2048, detail: "sRGB"),
+        .init(name: "4K", width: 4096, height: 2160, detail: "sRGB · UHD"),
+        .init(name: "A4", width: 2480, height: 3508, detail: "300 DPI"),
+        .init(name: "4 × 6 Photo", width: 1200, height: 1800, detail: "300 DPI"),
+        .init(name: "Paper", width: 2550, height: 3300, detail: "Letter · 300 DPI"),
+        .init(name: "Untitled Canvas", width: 3500, height: 4200, detail: "Custom portrait"),
+        .init(name: "Wide Canvas", width: 3760, height: 2000, detail: "Custom landscape")
+    ]
 }
 
-struct CanvasHomeView: View {
-    @State private var strokes: [BrushStroke] = []
-    @State private var activeStroke: BrushStroke?
-    @State private var undoStack: [[BrushStroke]] = []
-    @State private var redoStack: [[BrushStroke]] = []
-    @State private var selectedTool: CanvasTool = .brush
-    @State private var selectedColor: Color = Color(red: 0.18, green: 0.55, blue: 1.0)
-    @State private var brushSize: Double = 8
-    @State private var interfaceStyle: InterfaceStyle = .liquid
+struct DreamByteRootView: View {
+    @State private var projects: [CanvasProject] = [
+        CanvasProject(name: "Aurora Dreams", width: 2732, height: 2048, tint: Color(red: 0.20, green: 0.34, blue: 0.95)),
+        CanvasProject(name: "Little Fox", width: 1800, height: 2400, tint: Color(red: 0.16, green: 0.48, blue: 0.35)),
+        CanvasProject(name: "Soft Shapes", width: 2048, height: 2048, tint: Color(red: 0.93, green: 0.73, blue: 0.32)),
+        CanvasProject(name: "Ocean Notes", width: 4200, height: 3000, tint: Color(red: 0.12, green: 0.52, blue: 0.92)),
+        CanvasProject(name: "Avocado Study", width: 1800, height: 2400, tint: Color(red: 0.52, green: 0.68, blue: 0.24)),
+        CanvasProject(name: "Citrus", width: 1800, height: 2400, tint: Color.orange),
+        CanvasProject(name: "Tiny Planet", width: 1800, height: 2400, tint: Color(red: 0.43, green: 0.28, blue: 0.85)),
+        CanvasProject(name: "Cactus Study", width: 1800, height: 2400, tint: Color(red: 0.20, green: 0.46, blue: 0.30))
+    ]
+    @State private var selectedIDs: Set<UUID> = []
+    @State private var selectionMode = false
+    @State private var activeProject: CanvasProject?
+    @State private var showNewCanvas = false
     @State private var showAppearance = false
-    @State private var exportPayload: ExportPayload?
+    @State private var showImporter = false
+    @State private var surfaceStyle: SurfaceStyle = .liquid
+    @State private var exportItem: SharePayload?
+    @State private var showPreview: CanvasProject?
 
-    private let ink = Color(red: 0.18, green: 0.55, blue: 1.0)
-    private let panel = Color(red: 0.035, green: 0.065, blue: 0.12)
+    private var glass: Bool { surfaceStyle != .classic }
 
     var body: some View {
+        Group {
+            if let project = activeProject {
+                DrawingEditorView(project: project, surfaceStyle: surfaceStyle, onBack: { activeProject = nil }, onExport: { exportItem = $0 })
+            } else {
+                gallery
+            }
+        }
+        .background(DBTheme.navy.ignoresSafeArea())
+        .tint(DBTheme.blue)
+        .sheet(isPresented: $showNewCanvas) {
+            NewCanvasSheet { preset in
+                let project = CanvasProject(name: "Untitled Artwork", width: preset.width, height: preset.height)
+                projects.insert(project, at: 0)
+                activeProject = project
+                selectedIDs.removeAll()
+                selectionMode = false
+            }
+        }
+        .sheet(isPresented: $showAppearance) {
+            AppearanceSheet(style: $surfaceStyle)
+        }
+        .sheet(item: $showPreview) { project in
+            ProjectPreviewSheet(project: project) { activeProject = project }
+        }
+        .sheet(item: $exportItem) { item in
+            ShareSheet(items: [item.data])
+                .presentationDetents([.medium, .large])
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            for url in urls {
+                guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { continue }
+                let size = image.size
+                let project = CanvasProject(name: url.deletingPathExtension().lastPathComponent, width: Int(size.width), height: Int(size.height), tint: DBTheme.blue, preview: image)
+                projects.insert(project, at: 0)
+            }
+        }
+    }
+
+    private var gallery: some View {
         VStack(spacing: 0) {
-            topBar
-            HStack(spacing: 14) {
-                toolRail
-                artworkArea
-                inspector
-            }
-            .padding(14)
-        }
-        .background(LinearGradient(colors: [Color(red: 0.025, green: 0.045, blue: 0.085), Color(red: 0.015, green: 0.025, blue: 0.05)], startPoint: .topLeading, endPoint: .bottomTrailing))
-        .sheet(isPresented: $showAppearance) { appearanceSheet }
-        .sheet(item: $exportPayload) { payload in
-            ShareSheet(items: [payload.data]).presentationDetents([.medium, .large])
-        }
-        .tint(ink)
-    }
-
-    private var topBar: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 11).fill(ink.opacity(0.18))
-                Image(systemName: "paintbrush.pointed.fill").font(.system(size: 18, weight: .semibold)).foregroundStyle(.cyan)
-            }.frame(width: 38, height: 38)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("DreamByte Canvas").font(.headline.weight(.semibold))
-                Text("DIGITAL ART STUDIO").font(.system(size: 9, weight: .bold, design: .rounded)).tracking(2).foregroundStyle(.cyan.opacity(0.8))
-            }
-            Spacer()
-            Button { undo() } label: { Image(systemName: "arrow.uturn.backward") }.disabled(undoStack.isEmpty)
-            Button { redo() } label: { Image(systemName: "arrow.uturn.forward") }.disabled(redoStack.isEmpty)
-            Button { showAppearance = true } label: { Image(systemName: "slider.horizontal.3") }
-            Button { exportArtwork() } label: {
-                Label("Export PNG", systemImage: "square.and.arrow.up").font(.subheadline.weight(.semibold))
-            }.buttonStyle(.borderedProminent)
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 18).padding(.vertical, 12)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.07)).frame(height: 1) }
-    }
-
-    private var toolRail: some View {
-        VStack(spacing: 12) {
-            toolButton("paintbrush.pointed.fill", tool: .brush)
-            toolButton("eraser.fill", tool: .eraser)
-            Divider().overlay(.white.opacity(0.15)).padding(.horizontal, 5)
-            colorDot(.white)
-            colorDot(ink)
-            colorDot(.cyan)
-            Spacer()
-            Button { clearCanvas() } label: { Image(systemName: "trash").foregroundStyle(.red.opacity(0.9)).frame(width: 42, height: 42) }
-        }
-        .padding(9).frame(width: 62)
-        .background(panel.opacity(0.9), in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.08)))
-    }
-
-    private func toolButton(_ symbol: String, tool: CanvasTool) -> some View {
-        Button { selectedTool = tool } label: {
-            Image(systemName: symbol).font(.system(size: 18, weight: .medium))
-                .foregroundStyle(selectedTool == tool ? .white : .white.opacity(0.65))
-                .frame(width: 42, height: 42)
-                .background(selectedTool == tool ? ink.opacity(0.8) : .white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-        }
-    }
-
-    private func colorDot(_ color: Color) -> some View {
-        Button { selectedColor = color; selectedTool = .brush } label: {
-            Circle().fill(color).frame(width: 25, height: 25).padding(7)
-                .background(Circle().fill(.white.opacity(0.08)))
-        }
-    }
-
-    private var artworkArea: some View {
-        GeometryReader { proxy in
-            ZStack {
-                RoundedRectangle(cornerRadius: 15).fill(Color(red: 0.12, green: 0.15, blue: 0.2))
-                Canvas { context, size in
-                    context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.white))
-                    for stroke in strokes {
-                        context.stroke(stroke.path, with: .color(stroke.color), style: StrokeStyle(lineWidth: stroke.width, lineCap: .round, lineJoin: .round))
-                    }
-                    if let activeStroke {
-                        context.stroke(activeStroke.path, with: .color(activeStroke.color), style: StrokeStyle(lineWidth: activeStroke.width, lineCap: .round, lineJoin: .round))
+            galleryHeader
+            if selectionMode { selectionToolbar }
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 22)], alignment: .leading, spacing: 26) {
+                    ForEach(projects) { project in
+                        ProjectTile(project: project, selected: selectedIDs.contains(project.id), selectionMode: selectionMode,
+                                    onTap: { tileTapped(project) },
+                                    onLongPress: { selectionMode = true; selectedIDs.insert(project.id) })
                     }
                 }
-                .padding(10)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            if activeStroke == nil {
-                                undoStack.append(strokes)
-                                redoStack.removeAll()
-                                let color = selectedTool == .eraser ? Color.white : selectedColor
-                                activeStroke = BrushStroke(points: [value.location], color: color, width: selectedTool == .eraser ? brushSize * 2.8 : brushSize)
-                            } else {
-                                activeStroke?.points.append(value.location)
-                            }
-                        }
-                        .onEnded { _ in
-                            if let activeStroke { strokes.append(activeStroke) }
-                            activeStroke = nil
-                        }
-                )
-                VStack {
-                    HStack {
-                        Text("UNTITLED CANVAS").font(.system(size: 9, weight: .bold, design: .rounded)).tracking(1.5)
-                        Spacer()
-                        Circle().fill(.green).frame(width: 6, height: 6)
-                        Text("Ready").font(.caption2)
-                    }.foregroundStyle(.black.opacity(0.4))
-                    Spacer()
-                    if strokes.isEmpty {
-                        VStack(spacing: 8) {
-                            Image(systemName: "scribble.variable").font(.system(size: 34, weight: .light))
-                            Text("Start creating").font(.headline)
-                            Text("Draw anywhere on the canvas").font(.caption)
-                        }.foregroundStyle(.black.opacity(0.25)).allowsHitTesting(false)
-                    }
-                }.padding(24).allowsHitTesting(false)
+                .padding(.horizontal, 26)
+                .padding(.top, 24)
+                .padding(.bottom, 42)
             }
-            .padding(10)
-            .frame(width: proxy.size.width, height: proxy.size.height)
         }
-        .background(panel, in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.08)))
+        .background(DBTheme.navy.ignoresSafeArea())
     }
 
-    private var inspector: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("BRUSH SETTINGS").font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.4).foregroundStyle(.cyan)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Size")
-                    Spacer()
-                    Text("\(Int(brushSize)) px").monospacedDigit().foregroundStyle(.white.opacity(0.6))
-                }.font(.subheadline)
-                Slider(value: $brushSize, in: 1...48)
+    private var galleryHeader: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("DreamByte Canvas").font(.system(size: 27, weight: .bold, design: .rounded))
+                Text("CREATIVE STUDIO").font(.system(size: 9, weight: .bold, design: .rounded)).tracking(2.4).foregroundStyle(DBTheme.ice.opacity(0.75))
             }
-            Divider().overlay(.white.opacity(0.12))
-            Text("COLOR").font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.4).foregroundStyle(.cyan)
-            ColorPicker("Selected color", selection: $selectedColor, supportsOpacity: false).font(.caption)
-            RoundedRectangle(cornerRadius: 12).fill(selectedColor).frame(height: 42)
-                .overlay(Text("ACTIVE COLOR").font(.system(size: 9, weight: .bold, design: .rounded)).tracking(1).foregroundStyle(.black.opacity(0.65)))
-            Divider().overlay(.white.opacity(0.12))
-            Text("DOCUMENT").font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.4).foregroundStyle(.cyan)
-            Label("Freeform canvas", systemImage: "rectangle.dashed").font(.caption)
-            Label("\(strokes.count) strokes", systemImage: "scribble").font(.caption).foregroundStyle(.white.opacity(0.65))
             Spacer()
-            Text("DREAMBYTE STUDIOS").font(.system(size: 8, weight: .bold, design: .rounded)).tracking(1.2).foregroundStyle(.white.opacity(0.3))
+            if selectionMode {
+                Button("Cancel") { selectionMode = false; selectedIDs.removeAll() }
+                    .buttonStyle(.bordered)
+            } else {
+                Button { showAppearance = true } label: { Image(systemName: "slider.horizontal.3").font(.title3) }
+                    .buttonStyle(.bordered)
+                Menu {
+                    Button { selectionMode = true } label: { Label("Select", systemImage: "checkmark.circle") }
+                    Button { showImporter = true } label: { Label("Import", systemImage: "square.and.arrow.down") }
+                    Button { showImporter = true } label: { Label("Photo", systemImage: "photo") }
+                    Button { showNewCanvas = true } label: { Label("New Canvas", systemImage: "plus") }
+                } label: {
+                    Image(systemName: "plus").font(.title3.weight(.semibold))
+                        .frame(width: 42, height: 42)
+                        .background(DBTheme.blue, in: RoundedRectangle(cornerRadius: 13))
+                }
+            }
         }
-        .padding(16).frame(width: 205)
-        .background(panel.opacity(0.9), in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.08)))
+        .padding(.horizontal, 26)
+        .padding(.vertical, 18)
+        .background(headerMaterial)
+        .overlay(alignment: .bottom) { Rectangle().fill(DBTheme.blue.opacity(0.75)).frame(height: 1.5) }
     }
 
-    private var appearanceSheet: some View {
+    private var selectionToolbar: some View {
+        HStack(spacing: 0) {
+            selectionAction("Stack", symbol: "square.stack.3d.up") { }
+            selectionAction("Preview", symbol: "eye") { if let item = projects.first(where: { selectedIDs.contains($0.id) }) { showPreview = item } }
+            selectionAction("Share", symbol: "square.and.arrow.up") { shareSelected() }
+            selectionAction("Duplicate", symbol: "plus.square.on.square") { duplicateSelected() }
+            selectionAction("Delete", symbol: "trash", tint: .red) { deleteSelected() }
+        }
+        .padding(.vertical, 10)
+        .background(headerMaterial)
+    }
+
+    private func selectionAction(_ title: String, symbol: String, tint: Color = .white, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 17, weight: .medium))
+                Text(title).font(.system(size: 10, weight: .medium))
+            }
+            .foregroundStyle(tint.opacity(selectedIDs.isEmpty ? 0.35 : 0.9))
+            .frame(maxWidth: .infinity)
+        }
+        .disabled(selectedIDs.isEmpty)
+    }
+
+    private var headerMaterial: some ShapeStyle {
+        glass ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(DBTheme.panel)
+    }
+
+    private func tileTapped(_ project: CanvasProject) {
+        if selectionMode {
+            if selectedIDs.contains(project.id) { selectedIDs.remove(project.id) } else { selectedIDs.insert(project.id) }
+            if selectedIDs.isEmpty { selectionMode = false }
+        } else {
+            activeProject = project
+        }
+    }
+
+    private func duplicateSelected() {
+        let copies = projects.filter { selectedIDs.contains($0.id) }.map {
+            CanvasProject(name: $0.name + " Copy", width: $0.width, height: $0.height, tint: $0.tint, preview: $0.preview)
+        }
+        projects.insert(contentsOf: copies, at: 0)
+        selectedIDs.removeAll()
+        selectionMode = false
+    }
+
+    private func deleteSelected() {
+        projects.removeAll { selectedIDs.contains($0.id) }
+        selectedIDs.removeAll()
+        selectionMode = false
+    }
+
+    private func shareSelected() {
+        guard let project = projects.first(where: { selectedIDs.contains($0.id) }) else { return }
+        let image = project.preview ?? placeholderImage(color: project.tint)
+        if let data = image.pngData() { exportItem = SharePayload(data: data) }
+    }
+
+    private func placeholderImage(color: Color) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 800))
+        return renderer.image { context in
+            UIColor(color).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 600, height: 800))
+        }
+    }
+}
+
+private struct ProjectTile: View {
+    let project: CanvasProject
+    let selected: Bool
+    let selectionMode: Bool
+    let onTap: () -> Void
+    let onLongPress: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ZStack(alignment: .topTrailing) {
+                artwork
+                    .aspectRatio(CGFloat(project.width) / CGFloat(max(project.height, 1)), contentMode: .fit)
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(selected ? DBTheme.blue : .white.opacity(0.10), lineWidth: selected ? 3 : 1))
+                if selected {
+                    Image(systemName: "checkmark.circle.fill").font(.title2).symbolRenderingMode(.palette).foregroundStyle(.white, DBTheme.blue).padding(7)
+                }
+            }
+            HStack(spacing: 7) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected ? DBTheme.blue : .white.opacity(0.65))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(project.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    Text("\(project.width) × \(project.height) px").font(.system(size: 9)).foregroundStyle(.white.opacity(0.48))
+                }
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
+        .onLongPressGesture(minimumDuration: 0.45, perform: onLongPress)
+    }
+
+    @ViewBuilder private var artwork: some View {
+        if let image = project.preview {
+            Image(uiImage: image).resizable().scaledToFill()
+        } else {
+            ZStack {
+                LinearGradient(colors: [project.tint.opacity(0.92), project.tint.opacity(0.42), Color.black.opacity(0.85)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                Circle().fill(.white.opacity(0.13)).frame(width: 100, height: 100).blur(radius: 18).offset(x: 28, y: -30)
+                Image(systemName: "scribble.variable").font(.system(size: 35, weight: .ultraLight)).foregroundStyle(.white.opacity(0.75))
+            }
+        }
+    }
+}
+
+private struct NewCanvasSheet: View {
+    let onCreate: (Preset) -> Void
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(Preset.all) { preset in
+                        Button {
+                            onCreate(preset)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 14) {
+                                RoundedRectangle(cornerRadius: 5).fill(DBTheme.blue.opacity(0.18))
+                                    .frame(width: 42, height: 52)
+                                    .overlay(Image(systemName: "rectangle.portrait").foregroundStyle(DBTheme.ice))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(preset.name).font(.body.weight(.semibold))
+                                    Text("\(preset.width) × \(preset.height) px · \(preset.detail)").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                            }
+                        }.foregroundStyle(.primary)
+                    }
+                } header: { Text("New canvas") }
+            }
+            .scrollContentBackground(.hidden)
+            .background(DBTheme.navy)
+            .navigationTitle("Canvas presets")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+private struct AppearanceSheet: View {
+    @Binding var style: SurfaceStyle
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
         NavigationStack {
             Form {
                 Section("Interface material") {
-                    Picker("Appearance", selection: $interfaceStyle) {
-                        ForEach(InterfaceStyle.allCases) { style in Text(style.rawValue).tag(style) }
-                    }.pickerStyle(.segmented)
-                    Text(appearanceDescription).font(.footnote).foregroundStyle(.secondary)
+                    Picker("Appearance", selection: $style) {
+                        ForEach(SurfaceStyle.allCases) { item in Text(item.rawValue).tag(item) }
+                    }.pickerStyle(.inline)
+                    Text(style == .classic ? "Solid, opaque panels." : style == .hybrid ? "A mix of solid and translucent surfaces." : "Translucent system materials with a glass-inspired DreamByte finish.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
-                Section("About") {
-                    LabeledContent("Product", value: "DreamByte Canvas")
+                Section("DreamByte Canvas") {
                     LabeledContent("Studio", value: "DreamByte Studios")
-                    LabeledContent("Minimum OS", value: "iPadOS 18")
+                    LabeledContent("Minimum OS", value: "iOS/iPadOS 18")
                 }
             }
-            .navigationTitle("Appearance").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showAppearance = false } } }
-        }.presentationDetents([.medium])
+            .navigationTitle("Appearance")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+private struct ProjectPreviewSheet: View {
+    let project: CanvasProject
+    let open: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(spacing: 16) {
+            Text(project.name).font(.title2.bold())
+            if let image = project.preview {
+                Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 360)
+            } else {
+                RoundedRectangle(cornerRadius: 16).fill(project.tint.gradient).frame(height: 300)
+                    .overlay(Image(systemName: "scribble.variable").font(.system(size: 54)).foregroundStyle(.white.opacity(0.7)))
+            }
+            Text("\(project.width) × \(project.height) px").foregroundStyle(.secondary)
+            Button("Open artwork") { dismiss(); open() }.buttonStyle(.borderedProminent)
+        }
+        .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DBTheme.navy)
+        .presentationDetents([.medium, .large])
+    }
+}
+
+private struct DrawingEditorView: View {
+    let project: CanvasProject
+    let surfaceStyle: SurfaceStyle
+    let onBack: () -> Void
+    let onExport: (SharePayload) -> Void
+    @State private var strokes: [Stroke] = []
+    @State private var activeStroke: Stroke?
+    @State private var undoStack: [[Stroke]] = []
+    @State private var redoStack: [[Stroke]] = []
+    @State private var tool: DrawingTool = .brush
+    @State private var color: Color = DBTheme.blue
+    @State private var brushSize: Double = 8
+    @State private var opacity: Double = 100
+    @State private var showLayers = false
+    @State private var showColorPicker = false
+    @State private var showActions = false
+    @State private var showWrench = false
+    @State private var showSelection = false
+    @State private var showTransform = false
+    @State private var showExport = false
+
+    private var glass: Bool { surfaceStyle != .classic }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            editorTopBar
+            HStack(spacing: 10) {
+                leftControls
+                drawingSurface
+                rightTools
+            }
+            .padding(10)
+        }
+        .background(DBTheme.navy.ignoresSafeArea())
+        .sheet(isPresented: $showLayers) { LayersSheet(count: max(1, 1), addLayer: {}) }
+        .sheet(isPresented: $showColorPicker) {
+            NavigationStack {
+                ColorPicker("Brush color", selection: $color, supportsOpacity: false).padding(24)
+                    .navigationTitle("Color").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showColorPicker = false } } }
+            }.presentationDetents([.medium])
+        }
+        .confirmationDialog("Export artwork", isPresented: $showExport, titleVisibility: .visible) {
+            Button("PNG") { exportImage(format: "png") }
+            Button("JPEG") { exportImage(format: "jpg") }
+            Button("TIFF") { exportImage(format: "tiff") }
+            Button("PDF") { exportImage(format: "pdf") }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Choose an export format. Layered PSD and animation formats will be added in a later milestone.") }
+        .confirmationDialog("Canvas actions", isPresented: $showActions, titleVisibility: .visible) {
+            Button("Undo") { undo() }
+            Button("Redo") { redo() }
+            Button("Clear canvas", role: .destructive) { clear() }
+        }
+        .confirmationDialog("Adjustments", isPresented: $showWrench, titleVisibility: .visible) {
+            Button("Canvas information") {}
+            Button("Flip horizontal") {}
+            Button("Flip vertical") {}
+        }
+        .confirmationDialog("Selection tools", isPresented: $showSelection, titleVisibility: .visible) {
+            Button("Automatic selection") {}
+            Button("Freehand selection") {}
+            Button("Rectangle selection") {}
+        }
+        .confirmationDialog("Transform", isPresented: $showTransform, titleVisibility: .visible) {
+            Button("Uniform transform") {}
+            Button("Freeform transform") {}
+        }
     }
 
-    private var appearanceDescription: String {
-        switch interfaceStyle {
-        case .classic: return "Opaque panels with a clean, traditional studio layout."
-        case .hybrid: return "A balance of solid surfaces and translucent panels."
-        case .liquid: return "Translucent system materials with a glass-inspired finish. Native glass effects will be refined on supported OS versions."
+    private var editorTopBar: some View {
+        HStack(spacing: 0) {
+            Button(action: onBack) { Label("Gallery", systemImage: "chevron.left").font(.subheadline.weight(.semibold)) }
+                .frame(minWidth: 88, alignment: .leading)
+            editorIcon("wrench.and.screwdriver", title: "Actions") { showActions = true }
+            editorIcon("wand.and.stars", title: "Adjustments") { showWrench = true }
+            editorIcon("scribble.variable", title: "Selection") { showSelection = true }
+            editorIcon("arrow.up.left.and.arrow.down.right", title: "Transform") { showTransform = true }
+            Spacer(minLength: 10)
+            Text(project.name).font(.subheadline.weight(.medium)).lineLimit(1).foregroundStyle(.white.opacity(0.72))
+            Spacer(minLength: 10)
+            Button { undo() } label: { Image(systemName: "arrow.uturn.backward") }.disabled(undoStack.isEmpty)
+            Button { redo() } label: { Image(systemName: "arrow.uturn.forward") }.disabled(redoStack.isEmpty)
+            editorIcon("square.stack.3d.up", title: "Layers") { showLayers = true }
+            editorIcon("circle.fill", title: "Color") { showColorPicker = true }.foregroundStyle(color)
+            Menu {
+                Button("PNG") { exportImage(format: "png") }
+                Button("JPEG") { exportImage(format: "jpg") }
+                Button("TIFF") { exportImage(format: "tiff") }
+                Button("PDF") { exportImage(format: "pdf") }
+            } label: { Image(systemName: "square.and.arrow.up").font(.title3).padding(.horizontal, 10) }
         }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(glass ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(DBTheme.panel))
+        .overlay(alignment: .bottom) { Rectangle().fill(DBTheme.blue.opacity(0.65)).frame(height: 1) }
+    }
+
+    private func editorIcon(_ symbol: String, title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 17, weight: .medium)).frame(width: 42, height: 38)
+        }.accessibilityLabel(title)
+    }
+
+    private var leftControls: some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 6) {
+                Text("\(Int(brushSize))").font(.caption2.monospacedDigit())
+                Slider(value: $brushSize, in: 1...64).rotationEffect(.degrees(-90)).frame(width: 120, height: 28)
+                Text("SIZE").font(.system(size: 8, weight: .bold)).tracking(1)
+            }
+            Divider().overlay(DBTheme.line)
+            VStack(spacing: 6) {
+                Text("\(Int(opacity))%").font(.caption2.monospacedDigit())
+                Slider(value: $opacity, in: 1...100).rotationEffect(.degrees(-90)).frame(width: 120, height: 28)
+                Text("OPACITY").font(.system(size: 8, weight: .bold)).tracking(1)
+            }
+            Spacer()
+            Button { undo() } label: { Image(systemName: "arrow.uturn.backward").font(.title3) }
+        }
+        .padding(9).frame(width: 66)
+        .background(toolPanel, in: RoundedRectangle(cornerRadius: 15))
+        .overlay(RoundedRectangle(cornerRadius: 15).stroke(DBTheme.line))
+    }
+
+    private var rightTools: some View {
+        VStack(spacing: 12) {
+            toolButton(.brush)
+            toolButton(.smudge)
+            toolButton(.eraser)
+            Divider().overlay(DBTheme.line)
+            Button { showLayers = true } label: { Image(systemName: "square.stack.3d.up").font(.title3).frame(width: 42, height: 42) }
+            Button { showColorPicker = true } label: {
+                Circle().fill(color).frame(width: 25, height: 25).padding(8)
+                    .background(Circle().stroke(.white.opacity(0.3), lineWidth: 2))
+            }
+            Spacer()
+            Text("DB").font(.system(size: 10, weight: .black, design: .rounded)).foregroundStyle(DBTheme.ice.opacity(0.7))
+        }
+        .padding(8).frame(width: 62)
+        .background(toolPanel, in: RoundedRectangle(cornerRadius: 15))
+        .overlay(RoundedRectangle(cornerRadius: 15).stroke(DBTheme.line))
+    }
+
+    private func toolButton(_ item: DrawingTool) -> some View {
+        Button { tool = item } label: {
+            Image(systemName: item.symbol).font(.system(size: 18))
+                .foregroundStyle(tool == item ? .white : .white.opacity(0.65))
+                .frame(width: 42, height: 42)
+                .background(tool == item ? DBTheme.blue.opacity(0.8) : .white.opacity(0.05), in: RoundedRectangle(cornerRadius: 11))
+        }
+    }
+
+    private var toolPanel: some ShapeStyle {
+        glass ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(DBTheme.panel)
+    }
+
+    private var drawingSurface: some View {
+        GeometryReader { proxy in
+            ZStack {
+                Color.white
+                Canvas { context, size in
+                    for stroke in strokes {
+                        context.stroke(stroke.path, with: .color(stroke.color.opacity(stroke.erased ? 1 : opacity / 100)), style: StrokeStyle(lineWidth: stroke.width, lineCap: .round, lineJoin: .round))
+                    }
+                    if let activeStroke {
+                        context.stroke(activeStroke.path, with: .color(activeStroke.color.opacity(opacity / 100)), style: StrokeStyle(lineWidth: activeStroke.width, lineCap: .round, lineJoin: .round))
+                    }
+                }
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if activeStroke == nil {
+                            undoStack.append(strokes)
+                            redoStack.removeAll()
+                            let erase = tool == .eraser
+                            activeStroke = Stroke(points: [value.location], color: erase ? .white : color, width: erase ? brushSize * 2.4 : brushSize, erased: erase)
+                        } else {
+                            activeStroke?.points.append(value.location)
+                        }
+                    }
+                    .onEnded { _ in
+                        if let activeStroke { strokes.append(activeStroke) }
+                        activeStroke = nil
+                    })
+                if strokes.isEmpty && activeStroke == nil {
+                    VStack(spacing: 8) {
+                        Image(systemName: "scribble.variable").font(.system(size: 36, weight: .ultraLight))
+                        Text("Your canvas").font(.headline)
+                        Text("Draw with touch or Apple Pencil").font(.caption)
+                    }.foregroundStyle(.black.opacity(0.25)).allowsHitTesting(false)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.black.opacity(0.12)))
+            .padding(8)
+            .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+        .background(DBTheme.panel, in: RoundedRectangle(cornerRadius: 15))
+        .overlay(RoundedRectangle(cornerRadius: 15).stroke(DBTheme.line))
     }
 
     private func undo() {
@@ -255,28 +617,69 @@ struct CanvasHomeView: View {
         strokes = next
     }
 
-    private func clearCanvas() {
+    private func clear() {
         guard !strokes.isEmpty else { return }
         undoStack.append(strokes)
         redoStack.removeAll()
         strokes.removeAll()
     }
 
-    private func exportArtwork() {
+    private func exportImage(format: String) {
         let renderer = ImageRenderer(content:
-            Canvas { context, size in
-                context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.white))
+            Canvas { context, _ in
                 for stroke in strokes {
                     context.stroke(stroke.path, with: .color(stroke.color), style: StrokeStyle(lineWidth: stroke.width, lineCap: .round, lineJoin: .round))
                 }
-            }.frame(width: 1600, height: 1200)
+            }
+            .frame(width: CGFloat(project.width), height: CGFloat(project.height))
+            .background(Color.white)
         )
         renderer.scale = 1
-        if let data = renderer.uiImage?.pngData() { exportPayload = ExportPayload(data: data) }
+        guard let image = renderer.uiImage else { return }
+        let data: Data?
+        switch format {
+        case "jpg": data = image.jpegData(compressionQuality: 0.92)
+        case "tiff": data = image.pngData()
+        case "pdf":
+            let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: image.size.width, height: image.size.height))
+            data = pdf.pdfData { context in
+                context.beginPage()
+                image.draw(in: CGRect(origin: .zero, size: image.size))
+            }
+        default: data = image.pngData()
+        }
+        if let data { onExport(SharePayload(data: data)) }
     }
 }
 
-private struct ExportPayload: Identifiable {
+private struct LayersSheet: View {
+    let count: Int
+    let addLayer: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            List {
+                HStack {
+                    Image(systemName: "eye").foregroundStyle(DBTheme.ice)
+                    VStack(alignment: .leading) {
+                        Text("Layer 1").font(.body.weight(.semibold))
+                        Text("Drawing layer").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Layers")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) { Button(action: addLayer) { Image(systemName: "plus") } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+private struct SharePayload: Identifiable {
     let id = UUID()
     let data: Data
 }
