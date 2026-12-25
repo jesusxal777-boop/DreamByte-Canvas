@@ -521,9 +521,9 @@ private enum CanvasStore {
   mutateDocument(id) { doc in
    guard let i=doc.layers.firstIndex(where:{$0.id == layerID}) else{return}
    switch flag {
-   case "lock": doc.layers[i].isLocked=!(doc.layers[i].isLocked ?? false)
-   case "alpha": doc.layers[i].alphaLock=!(doc.layers[i].alphaLock ?? false)
-   case "clip": doc.layers[i].clippingMask=!(doc.layers[i].clippingMask ?? false)
+   case "lock": doc.layers[i].isLocked = !(doc.layers[i].isLocked ?? false)
+   case "alpha": doc.layers[i].alphaLock = !(doc.layers[i].alphaLock ?? false)
+   case "clip": doc.layers[i].clippingMask = !(doc.layers[i].clippingMask ?? false)
    default: break
    }
   }
