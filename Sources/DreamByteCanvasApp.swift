@@ -701,7 +701,9 @@ private struct DrawingEditorView: View {
                 }
                 Canvas { context, size in
                     for stroke in backgroundStrokes + strokes {
+                        context.blendMode = stroke.erased ? .clear : .normal
                         context.stroke(stroke.path, with: .color(stroke.color.opacity(stroke.opacity)), style: StrokeStyle(lineWidth: stroke.width, lineCap: .round, lineJoin: .round))
+                        context.blendMode = .normal
                     }
                     if let activeStroke {
                         context.stroke(activeStroke.path, with: .color(activeStroke.color.opacity(activeStroke.opacity)), style: StrokeStyle(lineWidth: activeStroke.width, lineCap: .round, lineJoin: .round))
@@ -760,13 +762,20 @@ private struct DrawingEditorView: View {
 
     private func exportImage(format: String) {
         let renderer = ImageRenderer(content:
-            Canvas { context, _ in
-                for stroke in backgroundStrokes + strokes {
-                    context.stroke(stroke.path, with: .color(stroke.color.opacity(stroke.opacity)), style: StrokeStyle(lineWidth: stroke.width, lineCap: .round, lineJoin: .round))
+            ZStack {
+                Color.white
+                if let image = project.preview {
+                    Image(uiImage:image).resizable().frame(width:CGFloat(project.width),height:CGFloat(project.height))
+                }
+                Canvas { context, _ in
+                    for stroke in backgroundStrokes + strokes {
+                        context.blendMode = stroke.erased ? .clear : .normal
+                        context.stroke(stroke.path, with: .color(stroke.color.opacity(stroke.opacity)), style: StrokeStyle(lineWidth: stroke.width, lineCap: .round, lineJoin: .round))
+                        context.blendMode = .normal
+                    }
                 }
             }
             .frame(width: CGFloat(project.width), height: CGFloat(project.height))
-            .background(Color.white)
         )
         renderer.scale = 1
         guard let image = renderer.uiImage else { return }
