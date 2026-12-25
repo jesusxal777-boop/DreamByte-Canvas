@@ -20,9 +20,34 @@ private enum DBTheme {
     static let line = Color.white.opacity(0.10)
 }
 
-private enum SurfaceStyle: String, CaseIterable, Identifiable {
-    case classic = "Classic", hybrid = "Hybrid", liquid = "Liquid Glass"
+private enum SurfaceStyle: String, Identifiable {
+    case classic = "Flat", hybrid = "Hybrid", liquid = "Liquid Glass"
     var id: String { rawValue }
+    static var available: [SurfaceStyle] {
+        if #available(iOS 26.0, *) { return [.classic, .hybrid, .liquid] }
+        return [.classic, .hybrid]
+    }
+    var compatibleValue: SurfaceStyle {
+        if self == .liquid && !ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 26, minorVersion: 0, patchVersion: 0)) { return .classic }
+        return self
+    }
+}
+
+private struct DBSurface: View {
+    let style: SurfaceStyle
+    var cornerRadius: CGFloat = 14
+    @ViewBuilder var body: some View {
+        if style == .classic {
+            RoundedRectangle(cornerRadius: cornerRadius).fill(DBTheme.panel)
+        } else if style == .hybrid {
+            RoundedRectangle(cornerRadius: cornerRadius).fill(.ultraThinMaterial)
+        } else if #available(iOS 26.0, *) {
+            RoundedRectangle(cornerRadius: cornerRadius).fill(.clear)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius))
+        } else {
+            RoundedRectangle(cornerRadius: cornerRadius).fill(DBTheme.panel)
+        }
+    }
 }
 
 private struct CanvasProject: Identifiable {
@@ -112,7 +137,7 @@ struct DreamByteRootView: View {
     @State private var showNewCanvas = false
     @State private var showAppearance = false
     @State private var showImporter = false
-    @State private var surfaceStyle: SurfaceStyle = .liquid
+    @State private var surfaceStyle: SurfaceStyle = .classic
     @State private var exportItem: SharePayload?
     @State private var showPreview: CanvasProject?
 
@@ -130,10 +155,12 @@ struct DreamByteRootView: View {
         .tint(DBTheme.blue)
         .onAppear {
             if let saved = UserDefaults.standard.string(forKey: "dreambyte.canvas.surface"),
-               let style = SurfaceStyle(rawValue: saved) { surfaceStyle = style }
+               let style = SurfaceStyle(rawValue: saved) { surfaceStyle = style.compatibleValue }
         }
         .onChange(of: surfaceStyle) { _, newValue in
-            UserDefaults.standard.set(newValue.rawValue, forKey: "dreambyte.canvas.surface")
+            let compatible = newValue.compatibleValue
+            if compatible != newValue { surfaceStyle = compatible }
+            UserDefaults.standard.set(compatible.rawValue, forKey: "dreambyte.canvas.surface")
         }
         .sheet(isPresented: $showNewCanvas) {
             NewCanvasSheet { preset in
@@ -212,7 +239,7 @@ struct DreamByteRootView: View {
         }
         .padding(.horizontal, 26)
         .padding(.vertical, 18)
-        .background(headerMaterial)
+        .background(DBSurface(style: surfaceStyle, cornerRadius: 0))
         .overlay(alignment: .bottom) { Rectangle().fill(DBTheme.blue.opacity(0.75)).frame(height: 1.5) }
     }
 
@@ -225,7 +252,7 @@ struct DreamByteRootView: View {
             selectionAction("Delete", symbol: "trash", tint: .red) { deleteSelected() }
         }
         .padding(.vertical, 10)
-        .background(headerMaterial)
+        .background(DBSurface(style: surfaceStyle, cornerRadius: 0))
     }
 
     private func selectionAction(_ title: String, symbol: String, tint: Color = .white, action: @escaping () -> Void) -> some View {
@@ -238,10 +265,6 @@ struct DreamByteRootView: View {
             .frame(maxWidth: .infinity)
         }
         .disabled(selectedIDs.isEmpty)
-    }
-
-    private var headerMaterial: some ShapeStyle {
-        glass ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(DBTheme.panel)
     }
 
     private func tileTapped(_ project: CanvasProject) {
@@ -374,7 +397,7 @@ private struct AppearanceSheet: View {
             Form {
                 Section("Interface material") {
                     Picker("Appearance", selection: $style) {
-                        ForEach(SurfaceStyle.allCases) { item in Text(item.rawValue).tag(item) }
+                        ForEach(SurfaceStyle.available) { item in Text(item.rawValue).tag(item) }
                     }.pickerStyle(.inline)
                     Text(style == .classic ? "Solid, opaque panels." : style == .hybrid ? "A mix of solid and translucent surfaces." : "Translucent system materials with a glass-inspired DreamByte finish.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -382,6 +405,7 @@ private struct AppearanceSheet: View {
                 Section("DreamByte Canvas") {
                     LabeledContent("Studio", value: "DreamByte Studios")
                     LabeledContent("Minimum OS", value: "iOS/iPadOS 18")
+                    LabeledContent("Liquid Glass", value: "iOS/iPadOS 26+")
                 }
             }
             .navigationTitle("Appearance")
@@ -506,7 +530,7 @@ private struct DrawingEditorView: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 14).padding(.vertical, 12)
-        .background(glass ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(DBTheme.panel))
+        .background(DBSurface(style: surfaceStyle, cornerRadius: 0))
         .overlay(alignment: .bottom) { Rectangle().fill(DBTheme.blue.opacity(0.65)).frame(height: 1) }
     }
 
@@ -533,7 +557,7 @@ private struct DrawingEditorView: View {
             Button { undo() } label: { Image(systemName: "arrow.uturn.backward").font(.title3) }
         }
         .padding(9).frame(width: 66)
-        .background(toolPanel, in: RoundedRectangle(cornerRadius: 15))
+        .background(DBSurface(style: surfaceStyle, cornerRadius: 15))
         .overlay(RoundedRectangle(cornerRadius: 15).stroke(DBTheme.line))
     }
 
@@ -552,7 +576,7 @@ private struct DrawingEditorView: View {
             Text("DB").font(.system(size: 10, weight: .black, design: .rounded)).foregroundStyle(DBTheme.ice.opacity(0.7))
         }
         .padding(8).frame(width: 62)
-        .background(toolPanel, in: RoundedRectangle(cornerRadius: 15))
+        .background(DBSurface(style: surfaceStyle, cornerRadius: 15))
         .overlay(RoundedRectangle(cornerRadius: 15).stroke(DBTheme.line))
     }
 
@@ -563,10 +587,6 @@ private struct DrawingEditorView: View {
                 .frame(width: 42, height: 42)
                 .background(tool == item ? DBTheme.blue.opacity(0.8) : .white.opacity(0.05), in: RoundedRectangle(cornerRadius: 11))
         }
-    }
-
-    private var toolPanel: some ShapeStyle {
-        glass ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(DBTheme.panel)
     }
 
     private var drawingSurface: some View {
