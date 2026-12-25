@@ -202,6 +202,7 @@ private struct Preset: Identifiable {
 }
 
 struct DreamByteRootView: View {
+    @Namespace private var canvasZoom
     @State private var projects: [CanvasProject] = []
     @State private var selectedIDs: Set<UUID> = []
     @State private var selectionMode = false
@@ -218,9 +219,11 @@ struct DreamByteRootView: View {
     var body: some View {
         Group {
             if let project = activeProject {
-                DrawingEditorView(project: project, surfaceStyle: surfaceStyle, onBack: { activeProject = nil }, onExport: { exportItem = $0 })
+                DrawingEditorView(project: project, surfaceStyle: surfaceStyle, zoomNamespace: canvasZoom, onBack: { withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { activeProject = nil } }, onExport: { exportItem = $0 })
+                .transition(.opacity)
             } else {
                 gallery
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         }
         .background(DBTheme.navy.ignoresSafeArea())
@@ -242,7 +245,7 @@ struct DreamByteRootView: View {
                 try? CanvasDocumentStore.save(&document)
                 projects.insert(project, at: 0)
                 CanvasStore.saveProjects(projects)
-                activeProject = project
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { activeProject = project }
                 selectedIDs.removeAll()
                 selectionMode = false
             }
@@ -251,7 +254,7 @@ struct DreamByteRootView: View {
             AppearanceSheet(style: $surfaceStyle)
         }
         .sheet(item: $showPreview) { project in
-            ProjectPreviewSheet(project: project) { activeProject = project }
+            ProjectPreviewSheet(project: project) { withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { activeProject = project } }
         }
         .sheet(item: $exportItem) { item in
             ShareSheet(items: [item.data])
@@ -274,13 +277,13 @@ struct DreamByteRootView: View {
     private var gallery: some View {
         VStack(spacing: 0) {
             galleryHeader
-            if selectionMode { selectionToolbar }
+            if selectionMode { selectionToolbar.transition(.move(edge: .top).combined(with: .opacity)) }
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 22)], alignment: .leading, spacing: 26) {
                     ForEach(projects) { project in
-                        ProjectTile(project: project, selected: selectedIDs.contains(project.id), selectionMode: selectionMode,
+                        ProjectTile(project: project, selected: selectedIDs.contains(project.id), selectionMode: selectionMode, zoomNamespace: canvasZoom,
                                     onTap: { tileTapped(project) },
-                                    onLongPress: { selectionMode = true; selectedIDs.insert(project.id) })
+                                    onLongPress: { withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { selectionMode = true; selectedIDs.insert(project.id) } })
                     }
                 }
                 .padding(.horizontal, 26)
@@ -348,10 +351,12 @@ struct DreamByteRootView: View {
 
     private func tileTapped(_ project: CanvasProject) {
         if selectionMode {
-            if selectedIDs.contains(project.id) { selectedIDs.remove(project.id) } else { selectedIDs.insert(project.id) }
-            if selectedIDs.isEmpty { selectionMode = false }
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+                if selectedIDs.contains(project.id) { selectedIDs.remove(project.id) } else { selectedIDs.insert(project.id) }
+                if selectedIDs.isEmpty { selectionMode = false }
+            }
         } else {
-            activeProject = project
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { activeProject = project }
         }
     }
 
@@ -395,6 +400,7 @@ private struct ProjectTile: View {
     let project: CanvasProject
     let selected: Bool
     let selectionMode: Bool
+    let zoomNamespace: Namespace.ID
     let onTap: () -> Void
     let onLongPress: () -> Void
 
@@ -402,12 +408,13 @@ private struct ProjectTile: View {
         VStack(alignment: .leading, spacing: 7) {
             ZStack(alignment: .topTrailing) {
                 artwork
+                    .matchedGeometryEffect(id: project.id, in: zoomNamespace)
                     .aspectRatio(CGFloat(project.width) / CGFloat(max(project.height, 1)), contentMode: .fit)
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 7))
                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(selected ? DBTheme.blue : .white.opacity(0.10), lineWidth: selected ? 3 : 1))
                 if selected {
-                    Image(systemName: "checkmark.circle.fill").font(.title2).symbolRenderingMode(.palette).foregroundStyle(.white, DBTheme.blue).padding(7)
+                    Image(systemName: "checkmark.circle.fill").font(.title2).symbolRenderingMode(.palette).foregroundStyle(.white, DBTheme.blue).padding(7).transition(.scale.combined(with: .opacity))
                 }
             }
             HStack(spacing: 7) {
@@ -444,6 +451,24 @@ private struct NewCanvasSheet: View {
         NavigationStack {
             List {
                 Section {
+                    NavigationLink {
+                        CustomCanvasView { preset in
+                            onCreate(preset)
+                            dismiss()
+                        }
+                    } label: {
+                        HStack(spacing: 14) {
+                            RoundedRectangle(cornerRadius: 5).fill(DBTheme.blue)
+                                .frame(width: 42, height: 52)
+                                .overlay(Image(systemName: "slider.horizontal.3").foregroundStyle(.white))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Custom Canvas").font(.body.weight(.semibold))
+                                Text("Width, height, DPI and units").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }.foregroundStyle(.primary)
+                }
+                Section {
                     ForEach(Preset.all) { preset in
                         Button {
                             onCreate(preset)
@@ -471,6 +496,101 @@ private struct NewCanvasSheet: View {
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+private struct CustomCanvasView: View {
+    let onCreate: (Preset) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = "Untitled Canvas"
+    @State private var widthText = "2750"
+    @State private var heightText = "3500"
+    @State private var dpiText = "300"
+    @State private var unit = "Pixels"
+    private let units = ["Pixels", "Inches", "Centimeters", "Millimeters"]
+
+    private var dpi: Double { min(max(Double(dpiText) ?? 300, 72), 1200) }
+    private func pixels(_ text: String) -> Int {
+        let value = Double(text) ?? 0
+        let px: Double
+        switch unit {
+        case "Inches": px = value * dpi
+        case "Centimeters": px = value / 2.54 * dpi
+        case "Millimeters": px = value / 25.4 * dpi
+        default: px = value
+        }
+        return min(max(Int(px.rounded()), 1), 16384)
+    }
+    private var widthPx: Int { pixels(widthText) }
+    private var heightPx: Int { pixels(heightText) }
+    private var maximumLayers: Int {
+        let megapixels = Double(widthPx * heightPx) / 1_000_000
+        return min(max(Int(500 / max(megapixels, 1)), 4), 500)
+    }
+    private var isValid: Bool { (Double(widthText) ?? 0) > 0 && (Double(heightText) ?? 0) > 0 }
+
+    var body: some View {
+        Form {
+            Section("Dimensions") {
+                TextField("Name", text: $name)
+                HStack {
+                    Text("Width")
+                    Spacer()
+                    TextField("Width", text: $widthText)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 110)
+                    Text(unit == "Pixels" ? "px" : unit == "Inches" ? "in" : unit == "Centimeters" ? "cm" : "mm")
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    Text("Height")
+                    Spacer()
+                    TextField("Height", text: $heightText)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 110)
+                    Text(unit == "Pixels" ? "px" : unit == "Inches" ? "in" : unit == "Centimeters" ? "cm" : "mm")
+                        .foregroundStyle(.secondary)
+                }
+                Picker("Units", selection: $unit) {
+                    ForEach(units, id: \.self) { Text($0).tag($0) }
+                }
+            }
+            Section("Canvas properties") {
+                HStack {
+                    Text("DPI")
+                    Spacer()
+                    TextField("DPI", text: $dpiText)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 110)
+                }
+                LabeledContent("Size", value: "\(widthPx) × \(heightPx) px")
+                LabeledContent("Maximum Layers", value: "\(maximumLayers)")
+            }
+            Section {
+                Text("Your canvas, your rules. DreamByte Canvas does not claim rights over your artwork.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(DBTheme.navy)
+        .navigationTitle("Custom Canvas")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Create") {
+                    let preset = Preset(name: name.isEmpty ? "Untitled Canvas" : name,
+                                        width: widthPx, height: heightPx,
+                                        detail: "\(Int(dpi)) DPI · Custom")
+                    onCreate(preset)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!isValid)
+            }
+        }
     }
 }
 
@@ -525,6 +645,7 @@ private struct ProjectPreviewSheet: View {
 private struct DrawingEditorView: View {
     let project: CanvasProject
     let surfaceStyle: SurfaceStyle
+    let zoomNamespace: Namespace.ID
     let onBack: () -> Void
     let onExport: (SharePayload) -> Void
     @State private var strokes: [Stroke] = []
@@ -550,10 +671,14 @@ private struct DrawingEditorView: View {
     var body: some View {
         VStack(spacing: 0) {
             editorTopBar
+                .transition(.move(edge: .top).combined(with: .opacity))
             HStack(spacing: 10) {
                 leftControls
+                    .transition(.move(edge: .leading).combined(with: .opacity))
                 drawingSurface
+                    .matchedGeometryEffect(id: project.id, in: zoomNamespace)
                 rightTools
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
             }
             .padding(10)
         }
