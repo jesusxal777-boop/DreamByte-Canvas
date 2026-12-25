@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct DreamByteCanvasApp: App {
@@ -38,7 +39,6 @@ private enum InterfaceStyle: String, CaseIterable, Identifiable {
     case classic = "Classic"
     case hybrid = "Hybrid"
     case liquid = "Liquid"
-
     var id: String { rawValue }
 }
 
@@ -52,7 +52,7 @@ struct CanvasHomeView: View {
     @State private var brushSize: Double = 8
     @State private var interfaceStyle: InterfaceStyle = .liquid
     @State private var showAppearance = false
-    @State private var exportData: Data?
+    @State private var exportPayload: ExportPayload?
 
     private let ink = Color(red: 0.18, green: 0.55, blue: 1.0)
     private let panel = Color(red: 0.035, green: 0.065, blue: 0.12)
@@ -67,13 +67,10 @@ struct CanvasHomeView: View {
             }
             .padding(14)
         }
-        .background(
-            LinearGradient(colors: [Color(red: 0.025, green: 0.045, blue: 0.085), Color(red: 0.015, green: 0.025, blue: 0.05)], startPoint: .topLeading, endPoint: .bottomTrailing)
-        )
+        .background(LinearGradient(colors: [Color(red: 0.025, green: 0.045, blue: 0.085), Color(red: 0.015, green: 0.025, blue: 0.05)], startPoint: .topLeading, endPoint: .bottomTrailing))
         .sheet(isPresented: $showAppearance) { appearanceSheet }
-        .sheet(item: ExportPayload.initOptional(exportData)) { payload in
-            ShareSheet(items: [payload.data])
-                .presentationDetents([.medium, .large])
+        .sheet(item: $exportPayload) { payload in
+            ShareSheet(items: [payload.data]).presentationDetents([.medium, .large])
         }
         .tint(ink)
     }
@@ -83,28 +80,21 @@ struct CanvasHomeView: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 11).fill(ink.opacity(0.18))
                 Image(systemName: "paintbrush.pointed.fill").font(.system(size: 18, weight: .semibold)).foregroundStyle(.cyan)
-            }
-            .frame(width: 38, height: 38)
-
+            }.frame(width: 38, height: 38)
             VStack(alignment: .leading, spacing: 1) {
                 Text("DreamByte Canvas").font(.headline.weight(.semibold))
                 Text("DIGITAL ART STUDIO").font(.system(size: 9, weight: .bold, design: .rounded)).tracking(2).foregroundStyle(.cyan.opacity(0.8))
             }
             Spacer()
-            Button { undo() } label: { Image(systemName: "arrow.uturn.backward") }
-                .disabled(undoStack.isEmpty)
-            Button { redo() } label: { Image(systemName: "arrow.uturn.forward") }
-                .disabled(redoStack.isEmpty)
+            Button { undo() } label: { Image(systemName: "arrow.uturn.backward") }.disabled(undoStack.isEmpty)
+            Button { redo() } label: { Image(systemName: "arrow.uturn.forward") }.disabled(redoStack.isEmpty)
             Button { showAppearance = true } label: { Image(systemName: "slider.horizontal.3") }
             Button { exportArtwork() } label: {
-                Label("Export PNG", systemImage: "square.and.arrow.up")
-                    .font(.subheadline.weight(.semibold))
-            }
-            .buttonStyle(.borderedProminent)
+                Label("Export PNG", systemImage: "square.and.arrow.up").font(.subheadline.weight(.semibold))
+            }.buttonStyle(.borderedProminent)
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 18).padding(.vertical, 12)
         .background(.ultraThinMaterial)
         .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.07)).frame(height: 1) }
     }
@@ -114,25 +104,30 @@ struct CanvasHomeView: View {
             toolButton("paintbrush.pointed.fill", tool: .brush)
             toolButton("eraser.fill", tool: .eraser)
             Divider().overlay(.white.opacity(0.15)).padding(.horizontal, 5)
-            Button { selectedColor = .white; selectedTool = .brush } label: { Circle().fill(.white).frame(width: 25, height: 25).padding(7).background(Circle().fill(.white.opacity(0.08))) }
-            Button { selectedColor = ink; selectedTool = .brush } label: { Circle().fill(ink).frame(width: 25, height: 25).padding(7).background(Circle().fill(.white.opacity(0.08))) }
-            Button { selectedColor = .cyan; selectedTool = .brush } label: { Circle().fill(.cyan).frame(width: 25, height: 25).padding(7).background(Circle().fill(.white.opacity(0.08))) }
+            colorDot(.white)
+            colorDot(ink)
+            colorDot(.cyan)
             Spacer()
             Button { clearCanvas() } label: { Image(systemName: "trash").foregroundStyle(.red.opacity(0.9)).frame(width: 42, height: 42) }
         }
-        .padding(9)
-        .frame(width: 62)
+        .padding(9).frame(width: 62)
         .background(panel.opacity(0.9), in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.08)))
     }
 
     private func toolButton(_ symbol: String, tool: CanvasTool) -> some View {
         Button { selectedTool = tool } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .medium))
+            Image(systemName: symbol).font(.system(size: 18, weight: .medium))
                 .foregroundStyle(selectedTool == tool ? .white : .white.opacity(0.65))
                 .frame(width: 42, height: 42)
                 .background(selectedTool == tool ? ink.opacity(0.8) : .white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
+
+    private func colorDot(_ color: Color) -> some View {
+        Button { selectedColor = color; selectedTool = .brush } label: {
+            Circle().fill(color).frame(width: 25, height: 25).padding(7)
+                .background(Circle().fill(.white.opacity(0.08)))
         }
     }
 
@@ -141,8 +136,7 @@ struct CanvasHomeView: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 15).fill(Color(red: 0.12, green: 0.15, blue: 0.2))
                 Canvas { context, size in
-                    let rect = CGRect(origin: .zero, size: size)
-                    context.fill(Path(rect), with: .color(.white))
+                    context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.white))
                     for stroke in strokes {
                         context.stroke(stroke.path, with: .color(stroke.color), style: StrokeStyle(lineWidth: stroke.width, lineCap: .round, lineJoin: .round))
                     }
@@ -175,21 +169,16 @@ struct CanvasHomeView: View {
                         Spacer()
                         Circle().fill(.green).frame(width: 6, height: 6)
                         Text("Ready").font(.caption2)
-                    }
-                    .foregroundStyle(.black.opacity(0.4))
+                    }.foregroundStyle(.black.opacity(0.4))
                     Spacer()
                     if strokes.isEmpty {
                         VStack(spacing: 8) {
                             Image(systemName: "scribble.variable").font(.system(size: 34, weight: .light))
                             Text("Start creating").font(.headline)
                             Text("Draw anywhere on the canvas").font(.caption)
-                        }
-                        .foregroundStyle(.black.opacity(0.25))
-                        .allowsHitTesting(false)
+                        }.foregroundStyle(.black.opacity(0.25)).allowsHitTesting(false)
                     }
-                }
-                .padding(24)
-                .allowsHitTesting(false)
+                }.padding(24).allowsHitTesting(false)
             }
             .padding(10)
             .frame(width: proxy.size.width, height: proxy.size.height)
@@ -212,9 +201,7 @@ struct CanvasHomeView: View {
             Divider().overlay(.white.opacity(0.12))
             Text("COLOR").font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.4).foregroundStyle(.cyan)
             ColorPicker("Selected color", selection: $selectedColor, supportsOpacity: false).font(.caption)
-            RoundedRectangle(cornerRadius: 12)
-                .fill(selectedColor)
-                .frame(height: 42)
+            RoundedRectangle(cornerRadius: 12).fill(selectedColor).frame(height: 42)
                 .overlay(Text("ACTIVE COLOR").font(.system(size: 9, weight: .bold, design: .rounded)).tracking(1).foregroundStyle(.black.opacity(0.65)))
             Divider().overlay(.white.opacity(0.12))
             Text("DOCUMENT").font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.4).foregroundStyle(.cyan)
@@ -223,8 +210,7 @@ struct CanvasHomeView: View {
             Spacer()
             Text("DREAMBYTE STUDIOS").font(.system(size: 8, weight: .bold, design: .rounded)).tracking(1.2).foregroundStyle(.white.opacity(0.3))
         }
-        .padding(16)
-        .frame(width: 205)
+        .padding(16).frame(width: 205)
         .background(panel.opacity(0.9), in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.08)))
     }
@@ -235,8 +221,7 @@ struct CanvasHomeView: View {
                 Section("Interface material") {
                     Picker("Appearance", selection: $interfaceStyle) {
                         ForEach(InterfaceStyle.allCases) { style in Text(style.rawValue).tag(style) }
-                    }
-                    .pickerStyle(.segmented)
+                    }.pickerStyle(.segmented)
                     Text(appearanceDescription).font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("About") {
@@ -245,11 +230,9 @@ struct CanvasHomeView: View {
                     LabeledContent("Minimum OS", value: "iPadOS 18")
                 }
             }
-            .navigationTitle("Appearance")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Appearance").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showAppearance = false } } }
-        }
-        .presentationDetents([.medium])
+        }.presentationDetents([.medium])
     }
 
     private var appearanceDescription: String {
@@ -286,21 +269,16 @@ struct CanvasHomeView: View {
                 for stroke in strokes {
                     context.stroke(stroke.path, with: .color(stroke.color), style: StrokeStyle(lineWidth: stroke.width, lineCap: .round, lineJoin: .round))
                 }
-            }
-            .frame(width: 1600, height: 1200)
+            }.frame(width: 1600, height: 1200)
         )
         renderer.scale = 1
-        exportData = renderer.uiImage?.pngData()
+        if let data = renderer.uiImage?.pngData() { exportPayload = ExportPayload(data: data) }
     }
 }
 
 private struct ExportPayload: Identifiable {
     let id = UUID()
     let data: Data
-    static func initOptional(_ data: Data?) -> ExportPayload? {
-        guard let data else { return nil }
-        return ExportPayload(data: data)
-    }
 }
 
 private struct ShareSheet: UIViewControllerRepresentable {
