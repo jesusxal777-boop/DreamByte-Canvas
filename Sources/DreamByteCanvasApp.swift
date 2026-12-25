@@ -736,7 +736,7 @@ private enum DBPalette { static let colors:[Color]=[.black,.white,.red,.orange,.
 private struct DBVerticalSlider: View {
  @Binding var value:Double; let range:ClosedRange<Double>
  var body:some View { GeometryReader{g in let h=max(g.size.height,1);let f=min(max((value-range.lowerBound)/(range.upperBound-range.lowerBound),0),1)
- ZStack { Capsule().fill(.white.opacity(0.15)).frame(width:5);Capsule().fill(DBTheme.blue).frame(width:5).frame(height:h*f).frame(maxHeight:.infinity,alignment:.bottom);Circle().fill(.white).frame(width:18,height:18).overlay(Circle().stroke(DBTheme.blue,lineWidth:2)).offset(y:(0.5-f)*(h-18)) }
+ ZStack { Capsule().fill(.white.opacity(0.15)).frame(width:5);Capsule().fill(DBTheme.blue).frame(width:5).frame(height:h*CGFloat(f)).frame(maxHeight:.infinity,alignment:.bottom);Circle().fill(.white).frame(width:18,height:18).overlay(Circle().stroke(DBTheme.blue,lineWidth:2)).offset(y:CGFloat(0.5-f)*(h-18)) }
  .frame(maxWidth:.infinity,maxHeight:.infinity).contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged{v in let x=min(max(1-Double(v.location.y/h),0),1);value=range.lowerBound+x*(range.upperBound-range.lowerBound)}) } }
 }
 
