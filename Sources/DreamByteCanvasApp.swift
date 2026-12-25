@@ -506,9 +506,9 @@ private struct DrawingEditorView: View {
                 VStack(alignment:.leading,spacing:14){
  ColorPicker("Custom color",selection:$color,supportsOpacity:false)
  Text("PREDEFINED COLORS").font(.caption.bold()).foregroundStyle(.secondary)
- LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:7),spacing:10){ForEach(Array(DBPalette.colors.enumerated()),id:\.offset){_,c in Button{color=c}{Circle().fill(c).frame(width:30,height:30)}}}
+ LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:7),spacing:10){ForEach(Array(DBPalette.colors.enumerated()),id:\.offset){_,c in Button { color = c } label: { Circle().fill(c).frame(width:30,height:30) } }}
  HStack{Text("FAVORITES").font(.caption.bold());Spacer();Button("Save current"){let c=DBColor(color);favoriteColors.append(c);CanvasStore.saveFavorites(favoriteColors)}}
- LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:7),spacing:10){ForEach(Array(favoriteColors.enumerated()),id:\.offset){i,c in Button{color=c.color}{Circle().fill(c.color).frame(width:30,height:30)}.contextMenu{Button("Remove",role:.destructive){favoriteColors.remove(at:i);CanvasStore.saveFavorites(favoriteColors)}}}}
+ LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:7),spacing:10){ForEach(Array(favoriteColors.enumerated()),id:\.offset){i,c in Button { color = c.color } label: { Circle().fill(c.color).frame(width:30,height:30) }.contextMenu { Button("Remove",role:.destructive) { favoriteColors.remove(at:i); CanvasStore.saveFavorites(favoriteColors) } } }}
  Spacer(minLength:0)
 }.padding(24).navigationTitle("Color").toolbar{ToolbarItem(placement:.confirmationAction){Button("Done"){showColorPicker=false}}}
             }.presentationDetents([.medium])
