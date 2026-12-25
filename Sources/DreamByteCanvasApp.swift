@@ -51,6 +51,25 @@ private struct DBSurface: View {
     }
 }
 
+
+private struct DBColor: Codable {
+ var r: Double; var g: Double; var b: Double; var a: Double
+ var color: Color { Color(red:r,green:g,blue:b).opacity(a) }
+ init(_ c: Color) { let u=UIColor(c); var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=1; u.getRed(&r,green:&g,blue:&b,alpha:&a); self.r=Double(r); self.g=Double(g); self.b=Double(b); self.a=Double(a) }
+}
+private struct ProjectArchive: Codable { var id:UUID; var name:String; var width:Int; var height:Int; var tint:DBColor; var preview:Data?; var updated:Date }
+private struct StrokeArchive: Codable { var id:UUID; var points:[CGPoint]; var color:DBColor; var width:CGFloat; var erased:Bool; var opacity:Double }
+private enum CanvasStore {
+ static let key="dreambyte.canvas.projects.v1", favoritesKey="dreambyte.canvas.favoriteColors.v1"
+ static func strokeURL(_ id:UUID)->URL { let base=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]; let dir=base.appendingPathComponent("DreamByteCanvas",isDirectory:true); try? FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true); return dir.appendingPathComponent("\(id.uuidString).json") }
+ static func loadProjects()->[CanvasProject]? { guard let d=UserDefaults.standard.data(forKey:key),let a=try? JSONDecoder().decode([ProjectArchive].self,from:d) else{return nil}; return a.map{CanvasProject(id:$0.id,name:$0.name,width:$0.width,height:$0.height,tint:$0.tint.color,preview:$0.preview.flatMap{UIImage(data:$0)},updated:$0.updated)} }
+ static func saveProjects(_ p:[CanvasProject]) { let a=p.map{ProjectArchive(id:$0.id,name:$0.name,width:$0.width,height:$0.height,tint:DBColor($0.tint),preview:$0.preview?.pngData(),updated:$0.updated)}; if let d=try? JSONEncoder().encode(a){UserDefaults.standard.set(d,forKey:key)} }
+ static func loadStrokes(_ id:UUID)->[Stroke] { guard let d=try? Data(contentsOf:strokeURL(id)),let a=try? JSONDecoder().decode([StrokeArchive].self,from:d) else{return []}; return a.map{var s=Stroke(points:$0.points,color:$0.color.color,width:$0.width,erased:$0.erased,opacity:$0.opacity);s.id=$0.id;return s} }
+ static func saveStrokes(_ s:[Stroke],_ id:UUID) { let a=s.map{StrokeArchive(id:$0.id,points:$0.points,color:DBColor($0.color),width:$0.width,erased:$0.erased,opacity:$0.opacity)}; if let d=try? JSONEncoder().encode(a){try? d.write(to:strokeURL(id),options:.atomic)} }
+ static func loadFavorites()->[DBColor] { guard let d=UserDefaults.standard.data(forKey:favoritesKey),let a=try? JSONDecoder().decode([DBColor].self,from:d) else{return []};return a }
+ static func saveFavorites(_ a:[DBColor]) { if let d=try? JSONEncoder().encode(a){UserDefaults.standard.set(d,forKey:favoritesKey)} }
+}
+
 private struct CanvasProject: Identifiable {
     let id: UUID
     var name: String
@@ -60,7 +79,7 @@ private struct CanvasProject: Identifiable {
     var preview: UIImage?
     var updated: Date
 
-    init(name: String, width: Int, height: Int, tint: Color = DBTheme.blue, preview: UIImage? = nil) {
+    init(id: UUID = UUID(), name: String, width: Int, height: Int, tint: Color = DBTheme.blue, preview: UIImage? = nil, updated: Date = Date()) {
         self.id = UUID()
         self.name = name
         self.width = width
@@ -72,7 +91,7 @@ private struct CanvasProject: Identifiable {
 }
 
 private struct Stroke: Identifiable {
-    let id = UUID()
+    var id = UUID()
     var points: [CGPoint]
     var color: Color
     var width: CGFloat
@@ -155,6 +174,7 @@ struct DreamByteRootView: View {
         .background(DBTheme.navy.ignoresSafeArea())
         .tint(DBTheme.blue)
         .onAppear {
+            if let restored=CanvasStore.loadProjects(){projects=restored}else{CanvasStore.saveProjects(projects)}
             if let saved = UserDefaults.standard.string(forKey: "dreambyte.canvas.surface"),
                let style = SurfaceStyle(rawValue: saved) { surfaceStyle = style.compatibleValue }
         }
@@ -167,6 +187,7 @@ struct DreamByteRootView: View {
             NewCanvasSheet { preset in
                 let project = CanvasProject(name: "Untitled Artwork", width: preset.width, height: preset.height)
                 projects.insert(project, at: 0)
+                CanvasStore.saveProjects(projects)
                 activeProject = project
                 selectedIDs.removeAll()
                 selectionMode = false
@@ -190,6 +211,7 @@ struct DreamByteRootView: View {
                 let project = CanvasProject(name: url.deletingPathExtension().lastPathComponent, width: Int(size.width), height: Int(size.height), tint: DBTheme.blue, preview: image)
                 projects.insert(project, at: 0)
             }
+            CanvasStore.saveProjects(projects)
         }
     }
 
@@ -282,12 +304,14 @@ struct DreamByteRootView: View {
             CanvasProject(name: $0.name + " Copy", width: $0.width, height: $0.height, tint: $0.tint, preview: $0.preview)
         }
         projects.insert(contentsOf: copies, at: 0)
+        CanvasStore.saveProjects(projects)
         selectedIDs.removeAll()
         selectionMode = false
     }
 
     private func deleteSelected() {
         projects.removeAll { selectedIDs.contains($0.id) }
+        CanvasStore.saveProjects(projects)
         selectedIDs.removeAll()
         selectionMode = false
     }
@@ -453,6 +477,7 @@ private struct DrawingEditorView: View {
     @State private var opacity: Double = 100
     @State private var showLayers = false
     @State private var showColorPicker = false
+    @State private var favoriteColors=[DBColor]()
     @State private var showActions = false
     @State private var showWrench = false
     @State private var showSelection = false
@@ -472,11 +497,20 @@ private struct DrawingEditorView: View {
             .padding(10)
         }
         .background(DBTheme.navy.ignoresSafeArea())
+        .onAppear { strokes=CanvasStore.loadStrokes(project.id); favoriteColors=CanvasStore.loadFavorites() }
+        .onDisappear { CanvasStore.saveStrokes(strokes,project.id) }
+        .onChange(of: strokes.count) { _,_ in CanvasStore.saveStrokes(strokes,project.id) }
         .sheet(isPresented: $showLayers) { LayersSheet(count: max(1, 1), addLayer: {}) }
         .sheet(isPresented: $showColorPicker) {
             NavigationStack {
-                ColorPicker("Brush color", selection: $color, supportsOpacity: false).padding(24)
-                    .navigationTitle("Color").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showColorPicker = false } } }
+                VStack(alignment:.leading,spacing:14){
+ ColorPicker("Custom color",selection:$color,supportsOpacity:false)
+ Text("PREDEFINED COLORS").font(.caption.bold()).foregroundStyle(.secondary)
+ LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:7),spacing:10){ForEach(Array(DBPalette.colors.enumerated()),id:\.offset){_,c in Button{color=c}{Circle().fill(c).frame(width:30,height:30)}}}
+ HStack{Text("FAVORITES").font(.caption.bold());Spacer();Button("Save current"){let c=DBColor(color);favoriteColors.append(c);CanvasStore.saveFavorites(favoriteColors)}}
+ LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:7),spacing:10){ForEach(Array(favoriteColors.enumerated()),id:\.offset){i,c in Button{color=c.color}{Circle().fill(c.color).frame(width:30,height:30)}.contextMenu{Button("Remove",role:.destructive){favoriteColors.remove(at:i);CanvasStore.saveFavorites(favoriteColors)}}}}
+ Spacer(minLength:0)
+}.padding(24).navigationTitle("Color").toolbar{ToolbarItem(placement:.confirmationAction){Button("Done"){showColorPicker=false}}}
             }.presentationDetents([.medium])
         }
         .confirmationDialog("Export artwork", isPresented: $showExport, titleVisibility: .visible) {
@@ -545,13 +579,13 @@ private struct DrawingEditorView: View {
         VStack(spacing: 14) {
             VStack(spacing: 6) {
                 Text("\(Int(brushSize))").font(.caption2.monospacedDigit())
-                Slider(value: $brushSize, in: 1...64).rotationEffect(.degrees(-90)).frame(width: 120, height: 28)
+                DBVerticalSlider(value:$brushSize,range:1...64).frame(width:30,height:116)
                 Text("SIZE").font(.system(size: 8, weight: .bold)).tracking(1)
             }
             Divider().overlay(DBTheme.line)
             VStack(spacing: 6) {
                 Text("\(Int(opacity))%").font(.caption2.monospacedDigit())
-                Slider(value: $opacity, in: 1...100).rotationEffect(.degrees(-90)).frame(width: 120, height: 28)
+                DBVerticalSlider(value:$opacity,range:1...100).frame(width:30,height:116)
                 Text("OPACITY").font(.system(size: 8, weight: .bold)).tracking(1)
             }
             Spacer()
@@ -695,6 +729,15 @@ private struct DrawingEditorView: View {
         }
         if let data { onExport(SharePayload(data: data)) }
     }
+}
+
+
+private enum DBPalette { static let colors:[Color]=[.black,.white,.red,.orange,.yellow,.green,.mint,.cyan,.blue,.indigo,.purple,.pink,.brown,.gray] }
+private struct DBVerticalSlider: View {
+ @Binding var value:Double; let range:ClosedRange<Double>
+ var body:some View { GeometryReader{g in let h=max(g.size.height,1);let f=min(max((value-range.lowerBound)/(range.upperBound-range.lowerBound),0),1)
+ ZStack { Capsule().fill(.white.opacity(0.15)).frame(width:5);Capsule().fill(DBTheme.blue).frame(width:5).frame(height:h*f).frame(maxHeight:.infinity,alignment:.bottom);Circle().fill(.white).frame(width:18,height:18).overlay(Circle().stroke(DBTheme.blue,lineWidth:2)).offset(y:(0.5-f)*(h-18)) }
+ .frame(maxWidth:.infinity,maxHeight:.infinity).contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged{v in let x=min(max(1-Double(v.location.y/h),0),1);value=range.lowerBound+x*(range.upperBound-range.lowerBound)}) } }
 }
 
 private struct LayersSheet: View {
