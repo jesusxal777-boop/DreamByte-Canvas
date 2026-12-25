@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import ImageIO
 
 @main
 struct DreamByteCanvasApp: App {
@@ -670,7 +671,20 @@ private struct DrawingEditorView: View {
         let data: Data?
         switch format {
         case "jpg": data = image.jpegData(compressionQuality: 0.92)
-        case "tiff": data = image.tiffRepresentation
+        case "tiff":
+            // UIImage no tiene tiffRepresentation (eso es de NSImage en macOS);
+            // en iOS el TIFF se codifica con ImageIO.
+            if let cgImage = image.cgImage {
+                let mutableData = NSMutableData()
+                if let destination = CGImageDestinationCreateWithData(mutableData, UTType.tiff.identifier as CFString, 1, nil) {
+                    CGImageDestinationAddImage(destination, cgImage, nil)
+                    data = CGImageDestinationFinalize(destination) ? (mutableData as Data) : nil
+                } else {
+                    data = nil
+                }
+            } else {
+                data = nil
+            }
         case "pdf":
             let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: image.size.width, height: image.size.height))
             data = pdf.pdfData { context in
