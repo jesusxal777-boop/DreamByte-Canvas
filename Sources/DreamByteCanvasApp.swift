@@ -76,6 +76,15 @@ private enum CanvasStore {
   guard let d=try? Data(contentsOf:strokeURL(id)),let a=try? JSONDecoder().decode([StrokeArchive].self,from:d) else{return []}
   return a.map{var item=Stroke(points:$0.points,color:$0.color.color,width:$0.width,erased:$0.erased,opacity:$0.opacity);item.id=$0.id;return item}
  }
+ static func loadOtherLayerStrokes(_ id:UUID,width:Int,height:Int)->[Stroke] {
+  guard let document=try? CanvasDocumentStore.load(id:id) else{return []}
+  return document.layers.filter{$0.isVisible && $0.id != document.selectedLayerID}.flatMap { layer in
+   layer.strokes.map { item in
+    var stroke=Stroke(points:item.points.map{CGPoint(x:$0.x*Double(width),y:$0.y*Double(height))},color:Color(red:item.red,green:item.green,blue:item.blue).opacity(item.alpha),width:CGFloat(item.width),erased:item.isEraser,opacity:item.opacity*layer.opacity)
+    stroke.id=item.id; return stroke
+   }
+  }
+ }
  static func saveStrokes(_ strokes:[Stroke],_ id:UUID,width:Int,height:Int) {
   var document=(try? CanvasDocumentStore.load(id:id)) ?? CanvasDocument(id:id,name:"Untitled Artwork",width:width,height:height)
   if document.layers.isEmpty { document.layers=[CanvasLayer(name:"Layer 1")]; document.selectedLayerID=document.layers[0].id }
@@ -518,6 +527,7 @@ private struct DrawingEditorView: View {
     let onBack: () -> Void
     let onExport: (SharePayload) -> Void
     @State private var strokes: [Stroke] = []
+    @State private var backgroundStrokes: [Stroke] = []
     @State private var activeStroke: Stroke?
     @State private var undoStack: [[Stroke]] = []
     @State private var redoStack: [[Stroke]] = []
@@ -547,14 +557,15 @@ private struct DrawingEditorView: View {
             .padding(10)
         }
         .background(DBTheme.navy.ignoresSafeArea())
-        .onAppear { strokes=CanvasStore.loadStrokes(project.id,width:project.width,height:project.height); favoriteColors=CanvasStore.loadFavorites() }
+        .onAppear { strokes=CanvasStore.loadStrokes(project.id,width:project.width,height:project.height); backgroundStrokes=CanvasStore.loadOtherLayerStrokes(project.id,width:project.width,height:project.height); favoriteColors=CanvasStore.loadFavorites() }
         .onDisappear { CanvasStore.saveStrokes(strokes,project.id,width:project.width,height:project.height) }
-        .onChange(of: strokes.count) { _,_ in CanvasStore.saveStrokes(strokes,project.id,width:project.width,height:project.height) }
+        .onChange(of: strokes.count) { _,_ in CanvasStore.saveStrokes(strokes,project.id,width:project.width,height:project.height); backgroundStrokes=CanvasStore.loadOtherLayerStrokes(project.id,width:project.width,height:project.height) }
          .sheet(isPresented: $showLayers) {
             LayersSheet(projectID:project.id,width:project.width,height:project.height,onSelect:{ layerID in
                 CanvasStore.saveStrokes(strokes,project.id,width:project.width,height:project.height)
                 CanvasStore.selectLayer(project.id,layerID:layerID)
                 strokes=CanvasStore.loadStrokes(project.id,width:project.width,height:project.height)
+                backgroundStrokes=CanvasStore.loadOtherLayerStrokes(project.id,width:project.width,height:project.height)
                 undoStack.removeAll(); redoStack.removeAll()
             },onAdd:{ _ = CanvasStore.addLayer(project.id,width:project.width,height:project.height) })
         }
@@ -689,7 +700,7 @@ private struct DrawingEditorView: View {
                     Image(uiImage: image).resizable().scaledToFit().allowsHitTesting(false)
                 }
                 Canvas { context, size in
-                    for stroke in strokes {
+                    for stroke in backgroundStrokes + strokes {
                         context.stroke(stroke.path, with: .color(stroke.color.opacity(stroke.opacity)), style: StrokeStyle(lineWidth: stroke.width, lineCap: .round, lineJoin: .round))
                     }
                     if let activeStroke {
@@ -750,7 +761,7 @@ private struct DrawingEditorView: View {
     private func exportImage(format: String) {
         let renderer = ImageRenderer(content:
             Canvas { context, _ in
-                for stroke in strokes {
+                for stroke in backgroundStrokes + strokes {
                     context.stroke(stroke.path, with: .color(stroke.color.opacity(stroke.opacity)), style: StrokeStyle(lineWidth: stroke.width, lineCap: .round, lineJoin: .round))
                 }
             }
