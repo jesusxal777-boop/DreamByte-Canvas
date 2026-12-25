@@ -80,13 +80,13 @@ private struct CanvasProject: Identifiable {
     var updated: Date
 
     init(id: UUID = UUID(), name: String, width: Int, height: Int, tint: Color = DBTheme.blue, preview: UIImage? = nil, updated: Date = Date()) {
-        self.id = UUID()
+        self.id = id
         self.name = name
         self.width = width
         self.height = height
         self.tint = tint
         self.preview = preview
-        self.updated = Date()
+        self.updated = updated
     }
 }
 
