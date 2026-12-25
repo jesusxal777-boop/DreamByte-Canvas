@@ -231,6 +231,99 @@ private enum DrawingTool: String, CaseIterable {
     }
 }
 
+
+/// Layer blend modes, Procreate-style. Raw values are stored in the document.
+private enum LayerBlendMode: String, CaseIterable, Identifiable {
+    case normal, multiply, screen, overlay, darken, lighten
+    case colorDodge, colorBurn, softLight, hardLight
+    case difference, exclusion, hue, saturation, color, luminosity
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .normal: return "Normal"
+        case .multiply: return "Multiply"
+        case .screen: return "Screen"
+        case .overlay: return "Overlay"
+        case .darken: return "Darken"
+        case .lighten: return "Lighten"
+        case .colorDodge: return "Color Dodge"
+        case .colorBurn: return "Color Burn"
+        case .softLight: return "Soft Light"
+        case .hardLight: return "Hard Light"
+        case .difference: return "Difference"
+        case .exclusion: return "Exclusion"
+        case .hue: return "Hue"
+        case .saturation: return "Saturation"
+        case .color: return "Color"
+        case .luminosity: return "Luminosity"
+        }
+    }
+    /// Short badge shown in the layers list, like Procreate's "N".
+    var letter: String {
+        switch self {
+        case .normal: return "N"
+        case .multiply: return "M"
+        case .screen: return "S"
+        case .overlay: return "O"
+        case .darken: return "Dk"
+        case .lighten: return "Lt"
+        case .colorDodge: return "CD"
+        case .colorBurn: return "CB"
+        case .softLight: return "SL"
+        case .hardLight: return "HL"
+        case .difference: return "Df"
+        case .exclusion: return "Ex"
+        case .hue: return "H"
+        case .saturation: return "Sa"
+        case .color: return "C"
+        case .luminosity: return "L"
+        }
+    }
+    var swiftUI: BlendMode {
+        switch self {
+        case .normal: return .normal
+        case .multiply: return .multiply
+        case .screen: return .screen
+        case .overlay: return .overlay
+        case .darken: return .darken
+        case .lighten: return .lighten
+        case .colorDodge: return .colorDodge
+        case .colorBurn: return .colorBurn
+        case .softLight: return .softLight
+        case .hardLight: return .hardLight
+        case .difference: return .difference
+        case .exclusion: return .exclusion
+        case .hue: return .hue
+        case .saturation: return .saturation
+        case .color: return .color
+        case .luminosity: return .luminosity
+        }
+    }
+    var cg: CGBlendMode {
+        switch self {
+        case .normal: return .normal
+        case .multiply: return .multiply
+        case .screen: return .screen
+        case .overlay: return .overlay
+        case .darken: return .darken
+        case .lighten: return .lighten
+        case .colorDodge: return .colorDodge
+        case .colorBurn: return .colorBurn
+        case .softLight: return .softLight
+        case .hardLight: return .hardLight
+        case .difference: return .difference
+        case .exclusion: return .exclusion
+        case .hue: return .hue
+        case .saturation: return .saturation
+        case .color: return .color
+        case .luminosity: return .luminosity
+        }
+    }
+    static func of(_ layer: CanvasLayer) -> LayerBlendMode {
+        LayerBlendMode(rawValue: layer.blendMode ?? "normal") ?? .normal
+    }
+}
+
 // MARK: - Gesture controls
 
 private enum GestureAction: String, CaseIterable, Identifiable {
@@ -652,6 +745,12 @@ private enum CanvasStore {
    doc.layers = reordered
   }
  }
+ static func setLayerBlendMode(_ id:UUID,layerID:UUID,mode:String?) {
+  mutateDocument(id) { doc in
+   guard let i=doc.layers.firstIndex(where:{$0.id == layerID}) else{return}
+   doc.layers[i].blendMode = (mode == "normal") ? nil : mode
+  }
+ }
  static func renameDocument(_ id:UUID,name:String) {
   mutateDocument(id) { doc in
    let trimmed = name.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -705,6 +804,7 @@ private enum DocumentRenderer {
             for layer in document.layers where layer.isVisible {
                 let layerImage = renderLayer(layer, document: document, scale: scale, includeOpacity: true)
                 cg.saveGState()
+                cg.setBlendMode(LayerBlendMode.of(layer).cg)
                 if layer.isClippingMask, let below = previousLayer {
                     clipToSilhouette(of: below, document: document, in: cg)
                 }
@@ -856,6 +956,57 @@ private enum DocumentRenderer {
             }
             image.draw(at: .zero)
         }
+    }
+
+    /// Renders one animation frame: background plus a single layer (with its
+    /// opacity and blend mode), used for frame thumbnails and GIF export.
+    static func renderFrame(_ document: CanvasDocument, layer: CanvasLayer, maxSide: CGFloat?) -> UIImage {
+        let docWidth = CGFloat(max(document.width, 1))
+        let docHeight = CGFloat(max(document.height, 1))
+        var scale: CGFloat = 1
+        if let maxSide, max(docWidth, docHeight) > maxSide {
+            scale = maxSide / max(docWidth, docHeight)
+        }
+        let size = CGSize(width: max(docWidth * scale, 1), height: max(docHeight * scale, 1))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        return renderer.image { rendererContext in
+            let cg = rendererContext.cgContext
+            cg.scaleBy(x: scale, y: scale)
+            let fullRect = CGRect(x: 0, y: 0, width: docWidth, height: docHeight)
+            cg.setFillColor(UIColor(backgroundColor(document)).cgColor)
+            cg.fill(fullRect)
+            let layerImage = renderLayer(layer, document: document, scale: scale, includeOpacity: true)
+            cg.saveGState()
+            cg.setBlendMode(LayerBlendMode.of(layer).cg)
+            layerImage.draw(in: fullRect)
+            cg.restoreGState()
+        }
+    }
+
+    /// Animated GIF of every layer as a frame, looping forever. Frames are
+    /// capped at 800 px on the longest side to keep the file reasonable.
+    static func animatedGIF(_ document: CanvasDocument, fps: Double) -> Data? {
+        guard !document.layers.isEmpty else { return nil }
+        let mutableData = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            mutableData, UTType.gif.identifier as CFString, document.layers.count, nil) else { return nil }
+        let fileProperties: [String: Any] = [
+            kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFLoopCount as String: 0]
+        ]
+        CGImageDestinationSetProperties(destination, fileProperties as CFDictionary)
+        let delay = 1.0 / min(max(fps, 1), 24)
+        let frameProperties: [String: Any] = [
+            kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFDelayTime as String: delay]
+        ]
+        for layer in document.layers {
+            let frame = renderFrame(document, layer: layer, maxSide: 800)
+            guard let cgImage = frame.cgImage else { return nil }
+            CGImageDestinationAddImage(destination, cgImage, frameProperties as CFDictionary)
+        }
+        return CGImageDestinationFinalize(destination) ? (mutableData as Data) : nil
     }
 
     /// Samples one pixel of an image at normalized coordinates (0...1).
@@ -1551,6 +1702,15 @@ private struct UndoEntry {
     var documentSnapshot: CanvasDocument?
 }
 
+/// Captured at the start of a transform handle drag.
+private struct TransformDragStart {
+    var offset: CGSize
+    var scaleX: CGFloat
+    var scaleY: CGFloat
+    var rotation: Double
+    var startPoint: CGPoint
+}
+
 private struct DrawingEditorView: View {
     let project: CanvasProject
     let surfaceStyle: SurfaceStyle
@@ -1585,7 +1745,6 @@ private struct DrawingEditorView: View {
     @State private var brushLibraryForEraser = false
     @State private var showActions = false
     @State private var showAdjustments = false
-    @State private var showTransform = false
     @State private var showSelectionMenu = false
     @State private var showCanvasInfo = false
     @State private var showGestureControls = false
@@ -1621,7 +1780,22 @@ private struct DrawingEditorView: View {
     @State private var activeStrokeUndoPushed = false
     @State private var recentColors: [DBColor] = []
     @State private var streamlineOn = UserDefaults.standard.object(forKey: "dreambyte.canvas.streamline") as? Bool ?? true
-    @State private var transformScale: Double = 1
+    // Visual transform of the selected layer (handles over the canvas).
+    @State private var transformActive = false
+    @State private var transformCenter: CGPoint = .zero
+    @State private var transformBounds: CGRect = .zero
+    @State private var transformOffset: CGSize = .zero
+    @State private var transformScaleX: CGFloat = 1
+    @State private var transformScaleY: CGFloat = 1
+    @State private var transformRotation: Double = 0
+    @State private var transformDragStart: TransformDragStart?
+    // Animation mode: each layer is a frame.
+    @State private var animationEnabled = false
+    @State private var animationFPS: Double = 12
+    @State private var onionSkinOn = true
+    @State private var onionSkinOpacity: Double = 0.35
+    @State private var isPlaying = false
+    @State private var frameThumbnails: [UUID: UIImage] = [:]
 
     private var glass: Bool { surfaceStyle != .classic }
     private var selectedLayer: CanvasLayer? {
@@ -1652,12 +1826,25 @@ private struct DrawingEditorView: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
             .padding(10)
+            if animationEnabled {
+                animationBar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
         .coordinateSpace(name: "editor")
         .background(DBTheme.navy.ignoresSafeArea())
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .onAppear { loadEditor() }
+        .task(id: isPlaying ? animationFPS : 0) {
+            guard isPlaying else { return }
+            while !Task.isCancelled {
+                let delay = UInt64(1_000_000_000 / min(max(animationFPS, 1), 24))
+                try? await Task.sleep(nanoseconds: delay)
+                if Task.isCancelled || !isPlaying { break }
+                advanceFrame()
+            }
+        }
         .onDisappear { saveAll(forceThumbnail: true) }
         .onChange(of: strokes.count) { _, _ in saveAll(forceThumbnail: false) }
         .sheet(isPresented: $showLayers, onDismiss: { reloadFromDisk() }) {
@@ -1675,7 +1862,6 @@ private struct DrawingEditorView: View {
         .sheet(isPresented: $showColorPicker) { colorPickerSheet }
         .sheet(isPresented: $showActions) { actionsSheet }
         .sheet(isPresented: $showAdjustments, onDismiss: { clearAdjustmentPreview() }) { adjustmentsSheet }
-        .sheet(isPresented: $showTransform) { transformSheet }
         .sheet(isPresented: $showGestureControls, onDismiss: { gestureSettings = GestureSettings.load() }) {
             GestureControlsSheet()
         }
@@ -1752,7 +1938,39 @@ private struct DrawingEditorView: View {
         favoriteColors = CanvasStore.loadFavorites()
         recentColors = CanvasStore.loadRecentColors()
         gestureSettings = GestureSettings.load()
+        loadAnimationState(from: doc)
+        refreshFrameThumbnails(doc)
         onCanvasSizeChanged(project.id, doc.width, doc.height)
+    }
+
+    private func loadAnimationState(from doc: CanvasDocument) {
+        animationEnabled = doc.animationEnabled ?? false
+        animationFPS = min(max(doc.animationFPS ?? 12, 1), 24)
+        onionSkinOn = doc.onionSkinEnabled ?? true
+        onionSkinOpacity = min(max(doc.onionSkinOpacity ?? 0.35, 0.05), 0.9)
+        if !animationEnabled { isPlaying = false }
+    }
+
+    /// Writes animation settings into the document and saves.
+    private func persistAnimationState() {
+        guard var doc = document else { return }
+        doc.animationEnabled = animationEnabled
+        doc.animationFPS = animationFPS
+        doc.onionSkinEnabled = onionSkinOn
+        doc.onionSkinOpacity = onionSkinOpacity
+        document = doc
+        saveAll(forceThumbnail: false)
+    }
+
+    private func refreshFrameThumbnails(_ doc: CanvasDocument) {
+        guard animationEnabled else { frameThumbnails = [:]; return }
+        var thumbs = frameThumbnails
+        let liveIDs = Set(doc.layers.map(\.id))
+        thumbs = thumbs.filter { liveIDs.contains($0.key) }
+        for layer in doc.layers where layer.id == doc.selectedLayerID || thumbs[layer.id] == nil {
+            thumbs[layer.id] = DocumentRenderer.renderFrame(doc, layer: layer, maxSide: 160)
+        }
+        frameThumbnails = thumbs
     }
 
     private func editorStrokes(for doc: CanvasDocument) -> [Stroke] {
@@ -1767,6 +1985,8 @@ private struct DrawingEditorView: View {
         document = doc
         refreshLayerImages(doc)
         strokes = editorStrokes(for: doc)
+        loadAnimationState(from: doc)
+        refreshFrameThumbnails(doc)
     }
 
     private func refreshLayerImages(_ doc: CanvasDocument) {
@@ -1804,6 +2024,7 @@ private struct DrawingEditorView: View {
         syncDocument()
         guard var doc = document else { return }
         try? CanvasDocumentStore.save(&doc)
+        if animationEnabled { refreshFrameThumbnails(doc) }
         if forceThumbnail || Date().timeIntervalSince(lastThumbnailTime) > 1.5 {
             lastThumbnailTime = Date()
             onThumbnail(project.id, DocumentRenderer.render(doc, maxSide: 600))
@@ -1825,8 +2046,7 @@ private struct DrawingEditorView: View {
             }
             editorIcon("scribble.variable", title: "Selection") { showSelectionMenu = true }
             editorIcon("arrow.up.left.and.arrow.down.right", title: "Transform") {
-                transformScale = 1
-                showTransform = true
+                beginVisualTransform()
             }
             Spacer(minLength: 10)
             Button {
@@ -1853,6 +2073,9 @@ private struct DrawingEditorView: View {
                 Button("PDF") { exportImage(format: "pdf") }
                 Divider()
                 Button("DreamByte Canvas (.cnvs)") { exportCNVS() }
+                if animationEnabled {
+                    Button("Animated GIF") { exportGIF() }
+                }
             } label: { Image(systemName: "square.and.arrow.up").font(.title3).padding(.horizontal, 10) }
         }
         .buttonStyle(.plain)
@@ -2011,12 +2234,12 @@ private struct DrawingEditorView: View {
                     .onEnded { value in dragEnded(value, surfaceSize: proxy.size) })
                 .simultaneousGesture(LongPressGesture(minimumDuration: 0.55, maximumDistance: 12)
                     .onEnded { _ in handleLongPress() })
-                MultiFingerTapObserver(isActive: !showLayers && !showActions && !showAdjustments && !showTransform && !showBrushLibrary && !showColorPicker && !showGestureControls,
+                MultiFingerTapObserver(isActive: !showLayers && !showActions && !showAdjustments && !transformActive && !showBrushLibrary && !showColorPicker && !showGestureControls,
                                        onTwoFingerTap: { performGestureAction(gestureSettings.twoFingerTap) },
                                        onThreeFingerTap: { performGestureAction(gestureSettings.threeFingerTap) })
                     .allowsHitTesting(false)
                 ViewportGestureObserver(
-                    isActive: !showLayers && !showActions && !showAdjustments && !showTransform && !showBrushLibrary && !showColorPicker && !showGestureControls,
+                    isActive: !showLayers && !showActions && !showAdjustments && !transformActive && !showBrushLibrary && !showColorPicker && !showGestureControls,
                     onBegan: { viewportGestureBegan() },
                     onChanged: { scale, translation, center in
                         viewportGestureChanged(scale: scale, translation: translation,
@@ -2061,6 +2284,9 @@ private struct DrawingEditorView: View {
                     }
                     .padding(12)
                 }
+                if transformActive {
+                    transformOverlay(surfaceSize: proxy.size)
+                }
                 if selectionKind != nil {
                     VStack {
                         Text(selectionKind == .rectangle ? "Drag a rectangle around strokes" : "Draw around strokes")
@@ -2089,17 +2315,31 @@ private struct DrawingEditorView: View {
     }
 
     /// Draws every visible layer in real order; the selected layer uses the
-    /// live strokes (plus the active stroke) in its own position.
+    /// live strokes (plus the active stroke) in its own position. In
+    /// animation mode only the current frame (plus onion skins) is drawn.
     private func drawLayers(in context: inout GraphicsContext) {
         guard let document else {
             for stroke in strokes { drawStroke(stroke, in: context) }
             if let activeStroke { drawStroke(activeStroke, in: context) }
             return
         }
+        let selectedIndex = document.layers.firstIndex(where: { $0.id == document.selectedLayerID }) ?? 0
         for (index, layer) in document.layers.enumerated() where layer.isVisible {
-            context.drawLayer { layerContext in
-                layerContext.opacity = layer.opacity
-                if layer.isClippingMask, index > 0 {
+            var layerOpacity = layer.opacity
+            if animationEnabled {
+                if index == selectedIndex {
+                    // Current frame, full strength.
+                } else if onionSkinOn && !isPlaying && abs(index - selectedIndex) == 1 {
+                    layerOpacity = onionSkinOpacity
+                } else {
+                    continue
+                }
+            }
+            var layerContext = context
+            layerContext.opacity = layerOpacity
+            layerContext.blendMode = LayerBlendMode.of(layer).swiftUI
+            layerContext.drawLayer { inner in
+                if layer.isClippingMask, index > 0, !animationEnabled {
                     let below = document.layers[index - 1]
                     var clip = Path()
                     if below.imagePNG != nil {
@@ -2109,28 +2349,36 @@ private struct DrawingEditorView: View {
                     for stroke in layerStrokes(below, document: document) where !stroke.erased {
                         clip.addPath(stroke.silhouettePath)
                     }
-                    layerContext.clip(to: clip)
+                    inner.clip(to: clip)
+                }
+                if layer.id == document.selectedLayerID && transformActive {
+                    // Live visual-transform preview around the bounds center.
+                    inner.translateBy(x: transformCenter.x + transformOffset.width,
+                                      y: transformCenter.y + transformOffset.height)
+                    inner.rotate(by: Angle(radians: transformRotation))
+                    inner.scaleBy(x: transformScaleX, y: transformScaleY)
+                    inner.translateBy(x: -transformCenter.x, y: -transformCenter.y)
                 }
                 if layer.id == document.selectedLayerID, let preview = adjustmentPreviewImage {
                     // Live HSB/blur preview replaces image + strokes while the
                     // adjustments sheet is open; nothing is saved until Apply.
-                    layerContext.draw(Image(uiImage: preview),
-                                      in: CGRect(x: 0, y: 0, width: CGFloat(canvasWidth),
-                                                 height: CGFloat(canvasHeight)))
+                    inner.draw(Image(uiImage: preview),
+                               in: CGRect(x: 0, y: 0, width: CGFloat(canvasWidth),
+                                          height: CGFloat(canvasHeight)))
                 } else if let image = layerImages[layer.id] {
-                    layerContext.draw(Image(uiImage: image),
-                                      in: CGRect(x: 0, y: 0, width: CGFloat(canvasWidth),
-                                                 height: CGFloat(canvasHeight)))
+                    inner.draw(Image(uiImage: image),
+                               in: CGRect(x: 0, y: 0, width: CGFloat(canvasWidth),
+                                          height: CGFloat(canvasHeight)))
                 }
                 if layer.id == document.selectedLayerID && adjustmentPreviewImage == nil {
-                    for stroke in strokes { drawStroke(stroke, in: layerContext) }
+                    for stroke in strokes { drawStroke(stroke, in: inner) }
                     if let activeStroke {
-                        drawStroke(activeStroke, in: layerContext)
-                        if symmetryOn { drawStroke(mirrored(activeStroke), in: layerContext) }
+                        drawStroke(activeStroke, in: inner)
+                        if symmetryOn { drawStroke(mirrored(activeStroke), in: inner) }
                     }
                 } else if !(layer.id == document.selectedLayerID && adjustmentPreviewImage != nil) {
                     for stroke in layerStrokes(layer, document: document) {
-                        drawStroke(stroke, in: layerContext)
+                        drawStroke(stroke, in: inner)
                     }
                 }
             }
@@ -2162,6 +2410,19 @@ private struct DrawingEditorView: View {
             y: center.y + (location.y - center.y - viewportOffset.height) / viewportScale)
         return CGPoint(x: unzoomed.x / contentSize.width * CGFloat(canvasWidth),
                        y: unzoomed.y / contentSize.height * CGFloat(canvasHeight))
+    }
+
+    /// Inverse of documentPoint: document pixels to surface coordinates
+    /// (including the 8 pt padding around the canvas), for overlay handles.
+    private func surfacePoint(_ point: CGPoint, surfaceSize: CGSize) -> CGPoint {
+        let contentSize = CGSize(width: max(surfaceSize.width - 16, 1),
+                                 height: max(surfaceSize.height - 16, 1))
+        let center = CGPoint(x: contentSize.width / 2, y: contentSize.height / 2)
+        let unzoomed = CGPoint(x: point.x / CGFloat(canvasWidth) * contentSize.width,
+                               y: point.y / CGFloat(canvasHeight) * contentSize.height)
+        return CGPoint(
+            x: 8 + center.x + (unzoomed.x - center.x) * viewportScale + viewportOffset.width,
+            y: 8 + center.y + (unzoomed.y - center.y) * viewportScale + viewportOffset.height)
     }
 
     // MARK: Viewport zoom and pan
@@ -2238,6 +2499,7 @@ private struct DrawingEditorView: View {
     }
 
     private func dragChanged(_ value: DragGesture.Value, surfaceSize: CGSize) {
+        guard !transformActive, !isPlaying else { return }
         guard !viewportGestureActive, Date() >= suppressDrawingUntil else { return }
         let point = documentPoint(value.location, surfaceSize: surfaceSize)
         let scale = Double(canvasWidth) / Double(max(surfaceSize.width - 16, 1)) / Double(viewportScale)
@@ -2579,6 +2841,437 @@ private struct DrawingEditorView: View {
         saveAll(forceThumbnail: true)
     }
 
+    // MARK: Visual transform (handles over the canvas)
+
+    private enum TransformHandle: CaseIterable {
+        case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left, rotate, move
+        /// Position in bounds space: -1...1 on each axis.
+        var unit: CGPoint {
+            switch self {
+            case .topLeft: return CGPoint(x: -1, y: -1)
+            case .top: return CGPoint(x: 0, y: -1)
+            case .topRight: return CGPoint(x: 1, y: -1)
+            case .right: return CGPoint(x: 1, y: 0)
+            case .bottomRight: return CGPoint(x: 1, y: 1)
+            case .bottom: return CGPoint(x: 0, y: 1)
+            case .bottomLeft: return CGPoint(x: -1, y: 1)
+            case .left: return CGPoint(x: -1, y: 0)
+            case .rotate: return CGPoint(x: 0, y: -1)
+            case .move: return .zero
+            }
+        }
+        var isCorner: Bool { unit.x != 0 && unit.y != 0 }
+    }
+
+    private func beginVisualTransform() {
+        guard !isLayerLocked, !transformActive else { return }
+        isPlaying = false
+        let bounds: CGRect
+        if selectedLayer?.imagePNG != nil {
+            bounds = CGRect(x: 0, y: 0, width: CGFloat(canvasWidth), height: CGFloat(canvasHeight))
+        } else {
+            let points = strokes.flatMap(\.points)
+            guard let first = points.first else { return }
+            var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+            for point in points {
+                minX = min(minX, point.x); maxX = max(maxX, point.x)
+                minY = min(minY, point.y); maxY = max(maxY, point.y)
+            }
+            let pad = max(CGFloat(canvasWidth) * 0.02, 12)
+            bounds = CGRect(x: minX - pad, y: minY - pad,
+                            width: max(maxX - minX + pad * 2, 40),
+                            height: max(maxY - minY + pad * 2, 40))
+        }
+        transformBounds = bounds
+        transformCenter = CGPoint(x: bounds.midX, y: bounds.midY)
+        transformOffset = .zero
+        transformScaleX = 1
+        transformScaleY = 1
+        transformRotation = 0
+        transformDragStart = nil
+        selectedStrokeIDs.removeAll()
+        selectionKind = nil
+        withAnimation(.easeInOut(duration: 0.18)) { transformActive = true }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func cancelVisualTransform() {
+        transformActive = false
+        transformDragStart = nil
+    }
+
+    /// Applies the visual transform to the selected layer's strokes and image.
+    private func applyVisualTransform() {
+        guard transformActive else { return }
+        transformActive = false
+        transformDragStart = nil
+        let isIdentity = transformOffset == .zero && transformScaleX == 1
+            && transformScaleY == 1 && transformRotation == 0
+        guard !isIdentity else { return }
+        syncDocument()
+        guard var doc = document else { return }
+        undoStack.append(UndoEntry(layerID: doc.selectedLayerID, strokes: strokes,
+                                   documentSnapshot: doc))
+        redoStack.removeAll()
+        let center = transformCenter
+        let cosR = CGFloat(cos(transformRotation))
+        let sinR = CGFloat(sin(transformRotation))
+        func map(_ point: CGPoint) -> CGPoint {
+            let local = CGPoint(x: (point.x - center.x) * transformScaleX,
+                                y: (point.y - center.y) * transformScaleY)
+            return CGPoint(x: center.x + transformOffset.width + local.x * cosR - local.y * sinR,
+                           y: center.y + transformOffset.height + local.x * sinR + local.y * cosR)
+        }
+        let widthFactor = (abs(transformScaleX) + abs(transformScaleY)) / 2
+        for index in strokes.indices {
+            strokes[index].points = strokes[index].points.map(map)
+            strokes[index].width = max(strokes[index].width * widthFactor, 0.1)
+        }
+        let layerIndex = doc.layers.firstIndex(where: { $0.id == doc.selectedLayerID }) ?? 0
+        if doc.layers.indices.contains(layerIndex),
+           let image = layerImages[doc.layers[layerIndex].id] {
+            let size = CGSize(width: CGFloat(canvasWidth), height: CGFloat(canvasHeight))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = false
+            let renderer = UIGraphicsImageRenderer(size: size, format: format)
+            let transformed = renderer.image { rendererContext in
+                let cg = rendererContext.cgContext
+                cg.translateBy(x: center.x + transformOffset.width,
+                               y: center.y + transformOffset.height)
+                cg.rotate(by: CGFloat(transformRotation))
+                cg.scaleBy(x: transformScaleX, y: transformScaleY)
+                cg.translateBy(x: -center.x, y: -center.y)
+                image.draw(in: CGRect(origin: .zero, size: size))
+            }
+            doc.layers[layerIndex].imagePNG = transformed.pngData()
+            document = doc
+            refreshLayerImages(doc)
+        }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        saveAll(forceThumbnail: true)
+    }
+
+    /// Document-space position of a transform handle under current params.
+    private func transformHandlePoint(_ handle: TransformHandle) -> CGPoint {
+        let half = CGSize(width: transformBounds.width / 2, height: transformBounds.height / 2)
+        var local = CGPoint(x: handle.unit.x * half.width * transformScaleX,
+                            y: handle.unit.y * half.height * transformScaleY)
+        if handle == .rotate {
+            local.y -= max(CGFloat(canvasHeight) * 0.07, 36) / max(abs(transformScaleY), 0.2)
+        }
+        let cosR = CGFloat(cos(transformRotation))
+        let sinR = CGFloat(sin(transformRotation))
+        return CGPoint(x: transformCenter.x + transformOffset.width + local.x * cosR - local.y * sinR,
+                       y: transformCenter.y + transformOffset.height + local.x * sinR + local.y * cosR)
+    }
+
+    private func transformDragChanged(_ handle: TransformHandle, location: CGPoint,
+                                      surfaceSize: CGSize) {
+        // Gesture location is in "editor" coordinates; convert to surface
+        // coordinates (which include the 8 pt canvas padding).
+        let local = CGPoint(x: location.x - canvasFrame.minX,
+                            y: location.y - canvasFrame.minY)
+        let point = documentPoint(CGPoint(x: local.x - 8, y: local.y - 8),
+                                  surfaceSize: surfaceSize)
+        if transformDragStart == nil {
+            transformDragStart = TransformDragStart(offset: transformOffset,
+                                                    scaleX: transformScaleX,
+                                                    scaleY: transformScaleY,
+                                                    rotation: transformRotation,
+                                                    startPoint: point)
+        }
+        guard let start = transformDragStart else { return }
+        let center = CGPoint(x: transformCenter.x + start.offset.width,
+                             y: transformCenter.y + start.offset.height)
+        switch handle {
+        case .move:
+            transformOffset = CGSize(width: start.offset.width + point.x - start.startPoint.x,
+                                     height: start.offset.height + point.y - start.startPoint.y)
+        case .rotate:
+            let startAngle = atan2(start.startPoint.y - center.y, start.startPoint.x - center.x)
+            let angle = atan2(point.y - center.y, point.x - center.x)
+            transformRotation = start.rotation + Double(angle - startAngle)
+        case .topLeft, .topRight, .bottomRight, .bottomLeft:
+            // Uniform scale from distance to center, keeping the sign (flips).
+            let startDistance = max(hypot(start.startPoint.x - center.x,
+                                          start.startPoint.y - center.y), 1)
+            let distance = hypot(point.x - center.x, point.y - center.y)
+            let factor = min(max(distance / startDistance, 0.05), 20)
+            transformScaleX = start.scaleX * factor
+            transformScaleY = start.scaleY * factor
+        case .left, .right, .top, .bottom:
+            // Free scale along one axis, measured in rotated local space.
+            let cosR = CGFloat(cos(start.rotation))
+            let sinR = CGFloat(sin(start.rotation))
+            func localX(_ p: CGPoint) -> CGFloat {
+                (p.x - center.x) * cosR + (p.y - center.y) * sinR
+            }
+            func localY(_ p: CGPoint) -> CGFloat {
+                -(p.x - center.x) * sinR + (p.y - center.y) * cosR
+            }
+            if handle == .left || handle == .right {
+                let startValue = localX(start.startPoint)
+                if abs(startValue) > 1 {
+                    let factor = min(max(localX(point) / startValue, 0.05), 20)
+                    transformScaleX = start.scaleX * factor
+                }
+            } else {
+                let startValue = localY(start.startPoint)
+                if abs(startValue) > 1 {
+                    let factor = min(max(localY(point) / startValue, 0.05), 20)
+                    transformScaleY = start.scaleY * factor
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func transformOverlay(surfaceSize: CGSize) -> some View {
+        ZStack {
+            // Dimmed frame + interior move handle.
+            let corners = [TransformHandle.topLeft, .topRight, .bottomRight, .bottomLeft]
+                .map { surfacePoint(transformHandlePoint($0), surfaceSize: surfaceSize) }
+            Path { path in
+                guard let first = corners.first else { return }
+                path.move(to: first)
+                for corner in corners.dropFirst() { path.addLine(to: corner) }
+                path.closeSubpath()
+            }
+            .fill(DBTheme.blue.opacity(0.08))
+            .overlay(
+                Path { path in
+                    guard let first = corners.first else { return }
+                    path.move(to: first)
+                    for corner in corners.dropFirst() { path.addLine(to: corner) }
+                    path.closeSubpath()
+                }
+                .stroke(DBTheme.blue, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+            )
+            .contentShape(Path { path in
+                guard let first = corners.first else { return }
+                path.move(to: first)
+                for corner in corners.dropFirst() { path.addLine(to: corner) }
+                path.closeSubpath()
+            })
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("editor"))
+                .onChanged { value in
+                    transformDragChanged(.move, location: value.location, surfaceSize: surfaceSize)
+                }
+                .onEnded { _ in transformDragStart = nil })
+            // Rotation stem.
+            let topPoint = surfacePoint(transformHandlePoint(.top), surfaceSize: surfaceSize)
+            let rotatePoint = surfacePoint(transformHandlePoint(.rotate), surfaceSize: surfaceSize)
+            Path { path in
+                path.move(to: topPoint)
+                path.addLine(to: rotatePoint)
+            }
+            .stroke(DBTheme.blue.opacity(0.7), lineWidth: 1.5)
+            ForEach(TransformHandle.allCases.filter { $0 != .move }, id: \.self) { handle in
+                let position = surfacePoint(transformHandlePoint(handle), surfaceSize: surfaceSize)
+                Group {
+                    if handle == .rotate {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(DBTheme.blue, in: Circle())
+                    } else {
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(.white)
+                            .frame(width: handle.isCorner ? 16 : 13,
+                                   height: handle.isCorner ? 16 : 13)
+                            .overlay(RoundedRectangle(cornerRadius: 3).stroke(DBTheme.blue, lineWidth: 2))
+                    }
+                }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .position(position)
+                .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("editor"))
+                    .onChanged { value in
+                        transformDragChanged(handle, location: value.location,
+                                             surfaceSize: surfaceSize)
+                    }
+                    .onEnded { _ in transformDragStart = nil })
+            }
+            // Apply / Cancel / Flip bar.
+            VStack {
+                Spacer()
+                HStack(spacing: 10) {
+                    Button("Cancel") { cancelVisualTransform() }
+                    Button { transformScaleX *= -1 } label: {
+                        Image(systemName: "arrow.left.and.right")
+                    }
+                    .accessibilityLabel("Flip horizontal")
+                    Button { transformScaleY *= -1 } label: {
+                        Image(systemName: "arrow.up.and.down")
+                    }
+                    .accessibilityLabel("Flip vertical")
+                    Button("Apply") { applyVisualTransform() }
+                        .fontWeight(.semibold)
+                }
+                .buttonStyle(.plain)
+                .font(.subheadline)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.bottom, 14)
+            }
+        }
+    }
+
+    // MARK: Animation mode (layers as frames)
+
+    private var animationBar: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 14) {
+                Button {
+                    isPlaying.toggle()
+                    if !isPlaying { saveAll(forceThumbnail: false) }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title3)
+                        .frame(width: 36, height: 32)
+                }
+                .accessibilityLabel(isPlaying ? "Pause" : "Play")
+                HStack(spacing: 6) {
+                    Text("\(Int(animationFPS)) FPS").font(.caption.monospacedDigit())
+                    Stepper("", value: $animationFPS, in: 1...24, step: 1)
+                        .labelsHidden()
+                        .onChange(of: animationFPS) { _, _ in persistAnimationState() }
+                }
+                Toggle(isOn: $onionSkinOn) {
+                    Text("Onion").font(.caption.weight(.semibold))
+                }
+                .toggleStyle(.switch)
+                .fixedSize()
+                .onChange(of: onionSkinOn) { _, _ in persistAnimationState() }
+                if onionSkinOn {
+                    Slider(value: $onionSkinOpacity, in: 0.05...0.9,
+                           onEditingChanged: { editing in
+                               if !editing { persistAnimationState() }
+                           })
+                    .frame(width: 90)
+                        .accessibilityLabel("Onion skin opacity")
+                }
+                Spacer()
+                Button { addFrame() } label: {
+                    Label("Frame", systemImage: "plus").font(.caption.weight(.semibold))
+                }
+                .disabled((document?.layers.count ?? 0) >= (document?.maximumLayers ?? 1))
+                Button { exportGIF() } label: {
+                    Label("GIF", systemImage: "square.and.arrow.up").font(.caption.weight(.semibold))
+                }
+            }
+            .buttonStyle(.plain)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if let document {
+                        ForEach(Array(document.layers.enumerated()), id: \.element.id) { index, layer in
+                            frameCell(index: index, layer: layer, document: document)
+                        }
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
+            .frame(height: 64)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(DBSurface(style: surfaceStyle, cornerRadius: 15))
+        .overlay(RoundedRectangle(cornerRadius: 15).stroke(DBTheme.line))
+        .padding(.horizontal, 10).padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private func frameCell(index: Int, layer: CanvasLayer, document: CanvasDocument) -> some View {
+        let isCurrent = document.selectedLayerID == layer.id
+        VStack(spacing: 3) {
+            Group {
+                if let thumbnail = frameThumbnails[layer.id] {
+                    Image(uiImage: thumbnail).resizable().scaledToFill()
+                } else {
+                    Rectangle().fill(.white)
+                }
+            }
+            .frame(width: 72, height: 44)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6)
+                .stroke(isCurrent ? DBTheme.blue : .white.opacity(0.25),
+                        lineWidth: isCurrent ? 2.5 : 1))
+            Text("\(index + 1)").font(.caption2.monospacedDigit())
+                .foregroundStyle(isCurrent ? DBTheme.ice : .secondary)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { selectFrame(layer.id) }
+        .contextMenu {
+            Button("Duplicate frame") { duplicateFrame(layer.id) }
+            Button("Delete frame", role: .destructive) { deleteFrame(layer.id) }
+                .disabled(document.layers.count <= 1)
+        }
+    }
+
+    private func selectFrame(_ layerID: UUID) {
+        guard document?.selectedLayerID != layerID else { return }
+        // Sync live strokes into the outgoing frame first, or the next save
+        // would write them into the incoming frame.
+        syncDocument()
+        guard var doc = document,
+              doc.layers.contains(where: { $0.id == layerID }) else { return }
+        doc.selectedLayerID = layerID
+        document = doc
+        strokes = editorStrokes(for: doc)
+        if !isPlaying { saveAll(forceThumbnail: false) }
+    }
+
+    private func advanceFrame() {
+        guard let doc = document, !doc.layers.isEmpty else { return }
+        let index = doc.layers.firstIndex(where: { $0.id == doc.selectedLayerID }) ?? 0
+        selectFrame(doc.layers[(index + 1) % doc.layers.count].id)
+    }
+
+    private func addFrame() {
+        saveAll(forceThumbnail: false)
+        guard var doc = document, doc.layers.count < doc.maximumLayers else { return }
+        let selectedIndex = doc.layers.firstIndex(where: { $0.id == doc.selectedLayerID })
+            ?? (doc.layers.count - 1)
+        let layer = CanvasLayer(name: "Frame \(doc.layers.count + 1)")
+        doc.layers.insert(layer, at: min(selectedIndex + 1, doc.layers.count))
+        doc.selectedLayerID = layer.id
+        document = doc
+        strokes = []
+        saveAll(forceThumbnail: true)
+    }
+
+    private func duplicateFrame(_ layerID: UUID) {
+        saveAll(forceThumbnail: false)
+        guard var doc = document, doc.layers.count < doc.maximumLayers,
+              let index = doc.layers.firstIndex(where: { $0.id == layerID }) else { return }
+        var copy = doc.layers[index]
+        copy.id = UUID()
+        copy.name = copy.name + " copy"
+        copy.strokes = copy.strokes.map { var stroke = $0; stroke.id = UUID(); return stroke }
+        doc.layers.insert(copy, at: index + 1)
+        doc.selectedLayerID = copy.id
+        document = doc
+        strokes = editorStrokes(for: doc)
+        saveAll(forceThumbnail: true)
+    }
+
+    private func deleteFrame(_ layerID: UUID) {
+        guard var doc = document, doc.layers.count > 1 else { return }
+        doc.removeLayer(layerID)
+        document = doc
+        strokes = editorStrokes(for: doc)
+        saveAll(forceThumbnail: true)
+    }
+
+    private func exportGIF() {
+        saveAll(forceThumbnail: false)
+        guard let document,
+              let data = DocumentRenderer.animatedGIF(document, fps: animationFPS) else { return }
+        onExport(SharePayload(data: data))
+    }
+
     // MARK: Sheets
 
     private var colorPickerSheet: some View {
@@ -2643,6 +3336,19 @@ private struct DrawingEditorView: View {
                         Label("Clear layer", systemImage: "trash")
                     }
                     .disabled(isLayerLocked)
+                }
+                Section("Animation") {
+                    Toggle(isOn: $animationEnabled) {
+                        Label("Animation mode", systemImage: "film.stack")
+                    }
+                    .onChange(of: animationEnabled) { _, enabled in
+                        if !enabled { isPlaying = false }
+                        persistAnimationState()
+                        if let document { refreshFrameThumbnails(document) }
+                        showActions = false
+                    }
+                    Text("Each layer becomes a frame. Playback, onion skin and GIF export live in the frame bar.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Preferences") {
                     Toggle(isOn: $streamlineOn) {
@@ -2715,40 +3421,6 @@ private struct DrawingEditorView: View {
         }
     }
 
-    private var transformSheet: some View {
-        NavigationStack {
-            Form {
-                Section("Uniform scale") {
-                    HStack {
-                        Slider(value: $transformScale, in: 0.1...3)
-                        Text(String(format: "%.2f×", transformScale)).font(.caption.monospacedDigit()).frame(width: 52)
-                    }
-                    Text("Scales the selected layer around the canvas center.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section("Flip layer") {
-                    Button { flipLayer(horizontal: true); showTransform = false } label: {
-                        Label("Flip horizontal", systemImage: "arrow.left.and.right")
-                    }
-                    Button { flipLayer(horizontal: false); showTransform = false } label: {
-                        Label("Flip vertical", systemImage: "arrow.up.and.down")
-                    }
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(DBTheme.navy)
-            .navigationTitle("Transform")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showTransform = false } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply") { applyTransformScale(); showTransform = false }
-                }
-            }
-        }
-        .presentationDetents([.medium])
-    }
-
     // MARK: Editing operations
 
     /// Records the selected layer's current strokes before an edit.
@@ -2781,6 +3453,8 @@ private struct DrawingEditorView: View {
             document = doc
             refreshLayerImages(doc)
             strokes = editorStrokes(for: doc)
+            loadAnimationState(from: doc)
+            refreshFrameThumbnails(doc)
             viewportScale = 1
             viewportOffset = .zero
             try? CanvasDocumentStore.save(&doc)
@@ -2858,33 +3532,6 @@ private struct DrawingEditorView: View {
             }
             image.draw(at: .zero)
         }
-    }
-
-    private func flipLayer(horizontal: Bool) {
-        guard !isLayerLocked else { return }
-        pushUndo()
-        for index in strokes.indices {
-            strokes[index].points = strokes[index].points.map { point in
-                horizontal ? CGPoint(x: CGFloat(canvasWidth) - point.x, y: point.y)
-                           : CGPoint(x: point.x, y: CGFloat(canvasHeight) - point.y)
-            }
-        }
-        saveAll(forceThumbnail: false)
-    }
-
-    private func applyTransformScale() {
-        guard !isLayerLocked, transformScale != 1 else { return }
-        pushUndo()
-        let center = CGPoint(x: CGFloat(canvasWidth) / 2, y: CGFloat(canvasHeight) / 2)
-        let factor = CGFloat(transformScale)
-        for index in strokes.indices {
-            strokes[index].points = strokes[index].points.map { point in
-                CGPoint(x: center.x + (point.x - center.x) * factor,
-                        y: center.y + (point.y - center.y) * factor)
-            }
-            strokes[index].width *= factor
-        }
-        saveAll(forceThumbnail: false)
     }
 
     // MARK: Adjustments (HSB + pre-rendered blur, image included)
@@ -3209,6 +3856,11 @@ private struct LayersSheet: View {
                         if layer.isClippingMask {
                             Image(systemName: "arrow.turn.down.right").font(.caption2).foregroundStyle(DBTheme.ice)
                         }
+                        Text(LayerBlendMode.of(layer).letter)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(DBTheme.ice)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(DBTheme.blue.opacity(0.35), in: RoundedRectangle(cornerRadius: 4))
                     }
                     Text(layer.imagePNG != nil
                          ? "Image · \(layer.strokes.count) strokes · \(Int(layer.opacity * 100))%"
@@ -3235,6 +3887,33 @@ private struct LayersSheet: View {
                         set: { CanvasStore.setLayerOpacity(projectID, layerID: layer.id, opacity: $0); reload() }
                     ), in: 0...1)
                     Text("\(Int(layer.opacity * 100))%").font(.caption.monospacedDigit()).frame(width: 40)
+                }
+                HStack(spacing: 10) {
+                    Text("Blend").font(.caption).foregroundStyle(.secondary)
+                    Menu {
+                        ForEach(LayerBlendMode.allCases) { mode in
+                            Button {
+                                CanvasStore.setLayerBlendMode(projectID, layerID: layer.id,
+                                                              mode: mode.rawValue)
+                                reload()
+                            } label: {
+                                if LayerBlendMode.of(layer) == mode {
+                                    Label(mode.name, systemImage: "checkmark")
+                                } else {
+                                    Text(mode.name)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(LayerBlendMode.of(layer).name).font(.subheadline)
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(DBTheme.blue.opacity(0.25), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
                 }
             }
         }

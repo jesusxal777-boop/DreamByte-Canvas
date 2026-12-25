@@ -13,6 +13,12 @@ struct CanvasDocument: Codable, Identifiable {
     var importedImagePNG: Data?
     var layers: [CanvasLayer]
     var selectedLayerID: UUID
+    // Optional so older .cnvs documents still decode. Animation mode treats
+    // each layer as one frame, in document order.
+    var animationEnabled: Bool?
+    var animationFPS: Double?
+    var onionSkinEnabled: Bool?
+    var onionSkinOpacity: Double?
 
     init(id: UUID = UUID(), name: String, width: Int, height: Int,
          backgroundRGBA: [Double] = [1, 1, 1, 1], importedImagePNG: Data? = nil) {
@@ -83,13 +89,17 @@ struct CanvasLayer: Codable, Identifiable {
     /// Optional so older .cnvs documents still decode. When present, this
     /// layer carries a full-canvas image under its strokes.
     var imagePNG: Data?
+    /// Blend mode raw value (see LayerBlendMode in the app); nil = Normal.
+    /// Optional so older .cnvs documents still decode.
+    var blendMode: String?
 
     var locked: Bool { isLocked ?? false }
     var alphaLocked: Bool { alphaLock ?? false }
     var isClippingMask: Bool { clippingMask ?? false }
 
     init(id: UUID = UUID(), name: String, isVisible: Bool = true, opacity: Double = 1, strokes: [CanvasDocumentStroke] = [],
-         isLocked: Bool? = nil, alphaLock: Bool? = nil, clippingMask: Bool? = nil, imagePNG: Data? = nil) {
+         isLocked: Bool? = nil, alphaLock: Bool? = nil, clippingMask: Bool? = nil, imagePNG: Data? = nil,
+         blendMode: String? = nil) {
         self.id = id
         self.name = name
         self.isVisible = isVisible
@@ -99,6 +109,7 @@ struct CanvasLayer: Codable, Identifiable {
         self.alphaLock = alphaLock
         self.clippingMask = clippingMask
         self.imagePNG = imagePNG
+        self.blendMode = blendMode
     }
 }
 
