@@ -28,7 +28,24 @@ jobs:
       - name: Install iOS 26 platform SDK
         run: |
           set -e
-          xcodebuild -downloadPlatform iOS
+          # En los runners el SDK de iOS 26 ya viene instalado; descargar solo
+          # si falta. downloadPlatform a veces truena con "Unable to connect
+          # to simulator", así que se reintenta antes de rendirse.
+          if xcodebuild -showsdks | grep -q "iphoneos26"; then
+            echo "iOS 26 SDK already installed, skipping download"
+          else
+            for attempt in 1 2 3; do
+              if xcodebuild -downloadPlatform iOS; then
+                break
+              fi
+              echo "downloadPlatform failed (attempt $attempt of 3)"
+              if [ "$attempt" = "3" ]; then
+                echo "Could not install the iOS 26 platform SDK"
+                exit 1
+              fi
+              sleep 15
+            done
+          fi
           xcodebuild -showsdks
 
       - name: Install XcodeGen
