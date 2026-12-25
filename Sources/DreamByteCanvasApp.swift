@@ -3,6 +3,7 @@ import UIKit
 import UniformTypeIdentifiers
 import ImageIO
 import PhotosUI
+import CoreImage
 
 @main
 struct DreamByteCanvasApp: App {
@@ -390,6 +391,128 @@ private struct MultiFingerTapObserver: UIViewRepresentable {
     }
 }
 
+
+/// Pinch-to-zoom plus two-finger pan for the canvas viewport. Recognizers
+/// live on the window (like the multi-finger tap observer) so they never
+/// block one-finger drawing; the editor cancels any in-progress stroke when
+/// a viewport gesture begins, the way Procreate does.
+private struct ViewportGestureObserver: UIViewRepresentable {
+    var isActive: Bool
+    var onBegan: () -> Void
+    /// Cumulative pinch scale, two-finger translation and pinch center in
+    /// canvas coordinates since the gesture began.
+    var onChanged: (CGFloat, CGSize, CGPoint) -> Void
+    var onEnded: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        context.coordinator.update(isActive: isActive, onBegan: onBegan,
+                                   onChanged: onChanged, onEnded: onEnded)
+        DispatchQueue.main.async { context.coordinator.install(from: view) }
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.install(from: view)
+        context.coordinator.update(isActive: isActive, onBegan: onBegan,
+                                   onChanged: onChanged, onEnded: onEnded)
+    }
+
+    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
+        coordinator.uninstall()
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        private var isActive = false
+        private var onBegan: () -> Void = {}
+        private var onChanged: (CGFloat, CGSize, CGPoint) -> Void = { _, _, _ in }
+        private var onEnded: () -> Void = {}
+        private weak var window: UIWindow?
+        private weak var canvasView: UIView?
+        private var pinch: UIPinchGestureRecognizer?
+        private var pan: UIPanGestureRecognizer?
+        private var activeRecognizers = 0
+
+        func update(isActive: Bool, onBegan: @escaping () -> Void,
+                    onChanged: @escaping (CGFloat, CGSize, CGPoint) -> Void,
+                    onEnded: @escaping () -> Void) {
+            self.isActive = isActive
+            self.onBegan = onBegan
+            self.onChanged = onChanged
+            self.onEnded = onEnded
+        }
+
+        func install(from view: UIView) {
+            canvasView = view
+            guard pinch == nil, let window = view.window else { return }
+            self.window = window
+            let pinchRecognizer = UIPinchGestureRecognizer(target: self, action: #selector(handle(_:)))
+            pinchRecognizer.cancelsTouchesInView = false
+            pinchRecognizer.delegate = self
+            let panRecognizer = UIPanGestureRecognizer(target: self, action: #selector(handle(_:)))
+            panRecognizer.minimumNumberOfTouches = 2
+            panRecognizer.maximumNumberOfTouches = 2
+            panRecognizer.cancelsTouchesInView = false
+            panRecognizer.delegate = self
+            window.addGestureRecognizer(pinchRecognizer)
+            window.addGestureRecognizer(panRecognizer)
+            pinch = pinchRecognizer
+            pan = panRecognizer
+        }
+
+        func uninstall() {
+            if let pinch { window?.removeGestureRecognizer(pinch) }
+            if let pan { window?.removeGestureRecognizer(pan) }
+            pinch = nil
+            pan = nil
+            window = nil
+            canvasView = nil
+        }
+
+        @objc private func handle(_ recognizer: UIGestureRecognizer) {
+            guard isActive, let canvasView else { return }
+            switch recognizer.state {
+            case .began:
+                // Only start a viewport gesture when the touches land on the canvas.
+                let location = recognizer.location(in: canvasView)
+                guard canvasView.bounds.insetBy(dx: -40, dy: -40).contains(location) else { return }
+                activeRecognizers += 1
+                if activeRecognizers == 1 { onBegan() }
+                emit()
+            case .changed:
+                if activeRecognizers > 0 { emit() }
+            case .ended, .cancelled, .failed:
+                if activeRecognizers > 0 {
+                    activeRecognizers -= 1
+                    if activeRecognizers == 0 { onEnded() }
+                }
+            default:
+                break
+            }
+        }
+
+        private func emit() {
+            guard let canvasView else { return }
+            let scale = pinch?.scale ?? 1
+            let translation = pan?.translation(in: canvasView) ?? .zero
+            let center = pinch?.location(in: canvasView)
+                ?? CGPoint(x: canvasView.bounds.midX, y: canvasView.bounds.midY)
+            onChanged(scale, translation, center)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    }
+}
+
 // MARK: - Projects and store
 
 private struct CanvasProject: Identifiable {
@@ -415,7 +538,7 @@ private struct CanvasProject: Identifiable {
 private struct ProjectArchive: Codable { var id:UUID; var name:String; var width:Int; var height:Int; var tint:DBColor; var preview:Data?; var updated:Date }
 
 private enum CanvasStore {
- static let key="dreambyte.canvas.projects.v1", favoritesKey="dreambyte.canvas.favoriteColors.v1"
+ static let key="dreambyte.canvas.projects.v1", favoritesKey="dreambyte.canvas.favoriteColors.v1", recentColorsKey="dreambyte.canvas.recentColors.v1"
  static func loadProjects()->[CanvasProject]? { guard let d=UserDefaults.standard.data(forKey:key),let a=try? JSONDecoder().decode([ProjectArchive].self,from:d) else{return nil}; return a.map{CanvasProject(id:$0.id,name:$0.name,width:$0.width,height:$0.height,tint:$0.tint.color,preview:$0.preview.flatMap{UIImage(data:$0)},updated:$0.updated)} }
  static func saveProjects(_ p:[CanvasProject]) { let a=p.map{ProjectArchive(id:$0.id,name:$0.name,width:$0.width,height:$0.height,tint:DBColor($0.tint),preview:$0.preview?.pngData(),updated:$0.updated)}; if let d=try? JSONEncoder().encode(a){UserDefaults.standard.set(d,forKey:key)} }
  static func loadDocument(_ id:UUID,width:Int,height:Int)->CanvasDocument {
@@ -428,6 +551,8 @@ private enum CanvasStore {
  static func deleteDocument(_ id:UUID) { try? CanvasDocumentStore.delete(id:id) }
  static func loadFavorites()->[DBColor] { guard let d=UserDefaults.standard.data(forKey:favoritesKey),let a=try? JSONDecoder().decode([DBColor].self,from:d) else{return []};return a }
  static func saveFavorites(_ a:[DBColor]) { if let d=try? JSONEncoder().encode(a){UserDefaults.standard.set(d,forKey:favoritesKey)} }
+ static func loadRecentColors()->[DBColor] { guard let d=UserDefaults.standard.data(forKey:recentColorsKey),let a=try? JSONDecoder().decode([DBColor].self,from:d) else{return []};return a }
+ static func saveRecentColors(_ a:[DBColor]) { if let d=try? JSONEncoder().encode(a){UserDefaults.standard.set(d,forKey:recentColorsKey)} }
 
  // Conversion between document strokes (normalized) and editor strokes (document pixels).
  static func editorStroke(_ item: CanvasDocumentStroke, layerOpacity: Double, width: Int, height: Int) -> Stroke {
@@ -577,7 +702,7 @@ private enum DocumentRenderer {
             cg.fill(fullRect)
             var previousLayer: CanvasLayer?
             for layer in document.layers where layer.isVisible {
-                let layerImage = renderLayer(layer, document: document, scale: scale)
+                let layerImage = renderLayer(layer, document: document, scale: scale, includeOpacity: true)
                 cg.saveGState()
                 if layer.isClippingMask, let below = previousLayer {
                     clipToSilhouette(of: below, document: document, in: cg)
@@ -589,7 +714,7 @@ private enum DocumentRenderer {
         }
     }
 
-    private static func renderLayer(_ layer: CanvasLayer, document: CanvasDocument, scale: CGFloat) -> UIImage {
+    static func renderLayer(_ layer: CanvasLayer, document: CanvasDocument, scale: CGFloat, includeOpacity: Bool) -> UIImage {
         let size = CGSize(width: max(CGFloat(max(document.width, 1)) * scale, 1),
                           height: max(CGFloat(max(document.height, 1)) * scale, 1))
         let format = UIGraphicsImageRendererFormat()
@@ -602,10 +727,10 @@ private enum DocumentRenderer {
             if let data = layer.imagePNG, let image = UIImage(data: data) {
                 image.draw(in: CGRect(x: 0, y: 0, width: CGFloat(max(document.width, 1)),
                                       height: CGFloat(max(document.height, 1))),
-                           blendMode: .normal, alpha: CGFloat(min(max(layer.opacity, 0), 1)))
+                           blendMode: .normal, alpha: includeOpacity ? CGFloat(min(max(layer.opacity, 0), 1)) : 1)
             }
             for item in layer.strokes {
-                let stroke = CanvasStore.editorStroke(item, layerOpacity: layer.opacity,
+                let stroke = CanvasStore.editorStroke(item, layerOpacity: includeOpacity ? layer.opacity : 1,
                                                       width: document.width, height: document.height)
                 drawStrokeCG(stroke, in: cg)
             }
@@ -680,6 +805,58 @@ private enum DocumentRenderer {
         cg.restoreGState()
     }
 
+
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    /// Applies HSB adjustment and/or Gaussian blur to a rendered layer image.
+    /// Blur radius is in pixels of `image`; edges are clamped so the blur
+    /// does not fade to transparent at the canvas border.
+    static func adjustedLayerImage(_ image: UIImage, hue: Double, saturation: Double,
+                                   brightness: Double, blurRadius: CGFloat) -> UIImage {
+        guard let cgImage = image.cgImage else { return image }
+        var ciImage = CIImage(cgImage: cgImage)
+        let extent = ciImage.extent
+        if hue != 0, let filter = CIFilter(name: "CIHueAdjust") {
+            filter.setValue(ciImage, forKey: kCIInputImageKey)
+            filter.setValue(Float(hue * 2 * Double.pi), forKey: kCIInputAngleKey)
+            if let output = filter.outputImage { ciImage = output }
+        }
+        if saturation != 0 || brightness != 0, let filter = CIFilter(name: "CIColorControls") {
+            filter.setValue(ciImage, forKey: kCIInputImageKey)
+            filter.setValue(Float(max(0, 1 + saturation)), forKey: kCIInputSaturationKey)
+            filter.setValue(Float(brightness), forKey: kCIInputBrightnessKey)
+            filter.setValue(Float(1), forKey: kCIInputContrastKey)
+            if let output = filter.outputImage { ciImage = output }
+        }
+        if blurRadius > 0.1, let filter = CIFilter(name: "CIGaussianBlur") {
+            filter.setValue(ciImage.clampedToExtent(), forKey: kCIInputImageKey)
+            filter.setValue(Float(blurRadius), forKey: kCIInputRadiusKey)
+            if let output = filter.outputImage { ciImage = output.cropped(to: extent) }
+        }
+        guard let output = ciContext.createCGImage(ciImage, from: extent) else { return image }
+        return UIImage(cgImage: output, scale: image.scale, orientation: image.imageOrientation)
+    }
+
+    /// Rotates a full-canvas layer image by 90 degrees.
+    static func rotatedImage(_ image: UIImage, clockwise: Bool) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        format.opaque = false
+        let newSize = CGSize(width: image.size.height, height: image.size.width)
+        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
+        return renderer.image { rendererContext in
+            let cg = rendererContext.cgContext
+            if clockwise {
+                cg.translateBy(x: newSize.width, y: 0)
+                cg.rotate(by: .pi / 2)
+            } else {
+                cg.translateBy(x: 0, y: newSize.height)
+                cg.rotate(by: -.pi / 2)
+            }
+            image.draw(at: .zero)
+        }
+    }
+
     /// Samples one pixel of an image at normalized coordinates (0...1).
     static func samplePixel(_ image: UIImage, normalizedX: CGFloat, normalizedY: CGFloat) -> Color? {
         guard let cgImage = image.cgImage else { return nil }
@@ -739,7 +916,8 @@ struct DreamByteRootView: View {
                                   onBack: { withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { activeProject = nil } },
                                   onExport: { exportItem = $0 },
                                   onThumbnail: { id, image in updateThumbnail(id: id, image: image) },
-                                  onRename: { id, name in renameProject(id: id, name: name) })
+                                  onRename: { id, name in renameProject(id: id, name: name) },
+                                  onCanvasSizeChanged: { id, width, height in updateProjectSize(id: id, width: width, height: height) })
                 .transition(.opacity)
             } else {
                 gallery
@@ -829,6 +1007,23 @@ struct DreamByteRootView: View {
         CanvasStore.renameDocument(id, name: trimmed)
     }
 
+    /// Keeps the gallery tile size in sync after rotating the canvas.
+    private func updateProjectSize(id: UUID, width: Int, height: Int) {
+        var changed = false
+        if let index = projects.firstIndex(where: { $0.id == id }),
+           projects[index].width != width || projects[index].height != height {
+            projects[index].width = width
+            projects[index].height = height
+            projects[index].updated = Date()
+            changed = true
+        }
+        if activeProject?.id == id {
+            activeProject?.width = width
+            activeProject?.height = height
+        }
+        if changed { CanvasStore.saveProjects(projects) }
+    }
+
     private func updateThumbnail(id: UUID, image: UIImage) {
         guard let index = projects.firstIndex(where: { $0.id == id }) else { return }
         projects[index].preview = image
@@ -890,6 +1085,25 @@ struct DreamByteRootView: View {
         VStack(spacing: 0) {
             galleryHeader
             if selectionMode { selectionToolbar.transition(.move(edge: .top).combined(with: .opacity)) }
+            if projects.isEmpty {
+                VStack(spacing: 14) {
+                    Spacer()
+                    Image(systemName: "paintbrush.pointed")
+                        .font(.system(size: 52, weight: .ultraLight))
+                        .foregroundStyle(DBTheme.ice.opacity(0.8))
+                    Text("Your gallery is empty").font(.title3.weight(.semibold))
+                    Text("Create your first canvas. Your art, your rules —\nno subscription, no rent for drawing.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button { showNewCanvas = true } label: {
+                        Label("New Canvas", systemImage: "plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 32)
+            } else {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 22)], alignment: .leading, spacing: 26) {
                     ForEach(projects) { project in
@@ -901,6 +1115,7 @@ struct DreamByteRootView: View {
                 .padding(.horizontal, 26)
                 .padding(.top, 24)
                 .padding(.bottom, 42)
+            }
             }
         }
         .background(DBTheme.navy.ignoresSafeArea())
@@ -1343,6 +1558,7 @@ private struct DrawingEditorView: View {
     let onExport: (SharePayload) -> Void
     let onThumbnail: (UUID, UIImage) -> Void
     let onRename: (UUID, String) -> Void
+    let onCanvasSizeChanged: (UUID, Int, Int) -> Void
 
     @State private var document: CanvasDocument?
     @State private var strokes: [Stroke] = []
@@ -1391,6 +1607,19 @@ private struct DrawingEditorView: View {
     @State private var adjSaturation: Double = 0
     @State private var adjBrightness: Double = 0
     @State private var adjLayerOpacity: Double = 1
+    @State private var adjBlur: Double = 0
+    @State private var adjustmentBaseImage: UIImage?
+    @State private var adjustmentPreviewImage: UIImage?
+    @State private var viewportScale: CGFloat = 1
+    @State private var viewportOffset: CGSize = .zero
+    @State private var viewportGestureStartScale: CGFloat = 1
+    @State private var viewportGestureStartOffset: CGSize = .zero
+    @State private var viewportGestureAnchor: CGPoint?
+    @State private var viewportGestureActive = false
+    @State private var suppressDrawingUntil = Date.distantPast
+    @State private var activeStrokeUndoPushed = false
+    @State private var recentColors: [DBColor] = []
+    @State private var streamlineOn = UserDefaults.standard.object(forKey: "dreambyte.canvas.streamline") as? Bool ?? true
     @State private var transformScale: Double = 1
 
     private var glass: Bool { surfaceStyle != .classic }
@@ -1401,6 +1630,12 @@ private struct DrawingEditorView: View {
     private var isLayerLocked: Bool { selectedLayer?.locked ?? false }
     private var backgroundColor: Color {
         document.map { DocumentRenderer.backgroundColor($0) } ?? .white
+    }
+    /// Document dimensions are the source of truth (rotating swaps them).
+    private var canvasWidth: Int { max(document?.width ?? project.width, 1) }
+    private var canvasHeight: Int { max(document?.height ?? project.height, 1) }
+    private var isViewportTransformed: Bool {
+        abs(viewportScale - 1) > 0.001 || viewportOffset != .zero
     }
 
     var body: some View {
@@ -1419,24 +1654,26 @@ private struct DrawingEditorView: View {
         }
         .coordinateSpace(name: "editor")
         .background(DBTheme.navy.ignoresSafeArea())
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
         .onAppear { loadEditor() }
         .onDisappear { saveAll(forceThumbnail: true) }
         .onChange(of: strokes.count) { _, _ in saveAll(forceThumbnail: false) }
         .sheet(isPresented: $showLayers, onDismiss: { reloadFromDisk() }) {
-            LayersSheet(projectID: project.id, width: project.width, height: project.height,
+            LayersSheet(projectID: project.id, width: canvasWidth, height: canvasHeight,
                         onSelect: { layerID in
                             saveAll(forceThumbnail: false)
                             CanvasStore.selectLayer(project.id, layerID: layerID)
                             reloadFromDisk()
                         },
-                        onAdd: { _ = CanvasStore.addLayer(project.id, width: project.width, height: project.height) })
+                        onAdd: { _ = CanvasStore.addLayer(project.id, width: canvasWidth, height: canvasHeight) })
         }
         .sheet(isPresented: $showBrushLibrary) {
             BrushLibrarySheet(brush: $brush, title: brushLibraryForEraser ? "Eraser brushes" : "Brush Library")
         }
         .sheet(isPresented: $showColorPicker) { colorPickerSheet }
         .sheet(isPresented: $showActions) { actionsSheet }
-        .sheet(isPresented: $showAdjustments) { adjustmentsSheet }
+        .sheet(isPresented: $showAdjustments, onDismiss: { clearAdjustmentPreview() }) { adjustmentsSheet }
         .sheet(isPresented: $showTransform) { transformSheet }
         .sheet(isPresented: $showGestureControls, onDismiss: { gestureSettings = GestureSettings.load() }) {
             GestureControlsSheet()
@@ -1506,24 +1743,26 @@ private struct DrawingEditorView: View {
     // MARK: Loading and saving
 
     private func loadEditor() {
-        let doc = CanvasStore.loadDocument(project.id, width: project.width, height: project.height)
+        let doc = CanvasStore.loadDocument(project.id, width: canvasWidth, height: canvasHeight)
         document = doc
         projectName = doc.name
         refreshLayerImages(doc)
         strokes = editorStrokes(for: doc)
         favoriteColors = CanvasStore.loadFavorites()
+        recentColors = CanvasStore.loadRecentColors()
         gestureSettings = GestureSettings.load()
+        onCanvasSizeChanged(project.id, doc.width, doc.height)
     }
 
     private func editorStrokes(for doc: CanvasDocument) -> [Stroke] {
         guard let layer = doc.layers.first(where: { $0.id == doc.selectedLayerID }) ?? doc.layers.first else { return [] }
         return layer.strokes.map {
-            CanvasStore.editorStroke($0, layerOpacity: 1, width: project.width, height: project.height)
+            CanvasStore.editorStroke($0, layerOpacity: 1, width: doc.width, height: doc.height)
         }
     }
 
     private func reloadFromDisk() {
-        let doc = CanvasStore.loadDocument(project.id, width: project.width, height: project.height)
+        let doc = CanvasStore.loadDocument(project.id, width: canvasWidth, height: canvasHeight)
         document = doc
         refreshLayerImages(doc)
         strokes = editorStrokes(for: doc)
@@ -1555,7 +1794,7 @@ private struct DrawingEditorView: View {
         }
         let index = doc.layers.firstIndex(where: { $0.id == doc.selectedLayerID }) ?? 0
         doc.layers[index].strokes = strokes.map {
-            CanvasStore.documentStroke($0, width: project.width, height: project.height)
+            CanvasStore.documentStroke($0, width: doc.width, height: doc.height)
         }
         document = doc
     }
@@ -1578,8 +1817,9 @@ private struct DrawingEditorView: View {
                 .frame(minWidth: 88, alignment: .leading)
             editorIcon("wrench.and.screwdriver", title: "Actions") { showActions = true }
             editorIcon("wand.and.stars", title: "Adjustments") {
-                adjHue = 0; adjSaturation = 0; adjBrightness = 0
+                adjHue = 0; adjSaturation = 0; adjBrightness = 0; adjBlur = 0
                 adjLayerOpacity = selectedLayer?.opacity ?? 1
+                prepareAdjustmentPreview()
                 showAdjustments = true
             }
             editorIcon("scribble.variable", title: "Selection") { showSelectionMenu = true }
@@ -1639,7 +1879,17 @@ private struct DrawingEditorView: View {
                 DBVerticalSlider(value:$opacity,range:1...100).frame(width:30,height:116)
                 Text("OPACITY").font(.system(size: 8, weight: .bold)).tracking(1)
             }
+            Circle()
+                .fill(color.opacity(opacity / 100))
+                .frame(width: min(max(CGFloat(brushSize), 3), 34),
+                       height: min(max(CGFloat(brushSize), 3), 34))
+                .overlay(Circle().stroke(.white.opacity(0.35)))
+                .frame(height: 36)
+                .accessibilityLabel("Brush size preview")
             Spacer()
+            Button { clear() } label: { Image(systemName: "trash").font(.title3) }
+                .disabled(strokes.isEmpty || isLayerLocked)
+                .accessibilityLabel("Clear layer")
             Button { undo() } label: { Image(systemName: "arrow.uturn.backward").font(.title3) }
         }
         .padding(9).frame(width: 66)
@@ -1678,6 +1928,9 @@ private struct DrawingEditorView: View {
                     showBrushLibrary = true
                 } else {
                     if item == .eyedropper { previousTool = tool }
+                    if tool != item {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
                     tool = item
                 }
             }
@@ -1717,17 +1970,26 @@ private struct DrawingEditorView: View {
     private var drawingSurface: some View {
         GeometryReader { proxy in
             ZStack {
-                backgroundColor
+                DBTheme.panel
                 Canvas { context, size in
-                    context.scaleBy(x: size.width / CGFloat(max(project.width, 1)),
-                                    y: size.height / CGFloat(max(project.height, 1)))
+                    // Viewport transform (pinch zoom + two-finger pan) around
+                    // the surface center, then document -> surface scaling.
+                    context.translateBy(x: size.width / 2 + viewportOffset.width,
+                                        y: size.height / 2 + viewportOffset.height)
+                    context.scaleBy(x: viewportScale, y: viewportScale)
+                    context.translateBy(x: -size.width / 2, y: -size.height / 2)
+                    context.scaleBy(x: size.width / CGFloat(canvasWidth),
+                                    y: size.height / CGFloat(canvasHeight))
+                    context.fill(Path(CGRect(x: 0, y: 0, width: CGFloat(canvasWidth),
+                                             height: CGFloat(canvasHeight))),
+                                 with: .color(backgroundColor))
                     drawLayers(in: &context)
                     if symmetryOn {
                         var guide = Path()
-                        guide.move(to: CGPoint(x: CGFloat(project.width) / 2, y: 0))
-                        guide.addLine(to: CGPoint(x: CGFloat(project.width) / 2, y: CGFloat(project.height)))
+                        guide.move(to: CGPoint(x: CGFloat(canvasWidth) / 2, y: 0))
+                        guide.addLine(to: CGPoint(x: CGFloat(canvasWidth) / 2, y: CGFloat(canvasHeight)))
                         context.stroke(guide, with: .color(DBTheme.blue.opacity(0.5)),
-                                       style: StrokeStyle(lineWidth: max(CGFloat(project.width) / size.width, 1), dash: [8, 8]))
+                                       style: StrokeStyle(lineWidth: max(CGFloat(canvasWidth) / size.width / viewportScale, 1), dash: [8, 8]))
                     }
                     if !selectionPoints.isEmpty {
                         var shape = Path()
@@ -1740,7 +2002,7 @@ private struct DrawingEditorView: View {
                             shape.closeSubpath()
                         }
                         context.stroke(shape, with: .color(DBTheme.blue),
-                                       style: StrokeStyle(lineWidth: max(CGFloat(project.width) / size.width * 1.5, 1.5), dash: [10, 6]))
+                                       style: StrokeStyle(lineWidth: max(CGFloat(canvasWidth) / size.width / viewportScale * 1.5, 1.5), dash: [10, 6]))
                     }
                 }
                 .gesture(DragGesture(minimumDistance: 0)
@@ -1751,6 +2013,15 @@ private struct DrawingEditorView: View {
                 MultiFingerTapObserver(isActive: !showLayers && !showActions && !showAdjustments && !showTransform && !showBrushLibrary && !showColorPicker && !showGestureControls,
                                        onTwoFingerTap: { performGestureAction(gestureSettings.twoFingerTap) },
                                        onThreeFingerTap: { performGestureAction(gestureSettings.threeFingerTap) })
+                    .allowsHitTesting(false)
+                ViewportGestureObserver(
+                    isActive: !showLayers && !showActions && !showAdjustments && !showTransform && !showBrushLibrary && !showColorPicker && !showGestureControls,
+                    onBegan: { viewportGestureBegan() },
+                    onChanged: { scale, translation, center in
+                        viewportGestureChanged(scale: scale, translation: translation,
+                                               center: center, surfaceSize: proxy.size)
+                    },
+                    onEnded: { viewportGestureEnded() })
                     .allowsHitTesting(false)
                 if strokes.isEmpty && activeStroke == nil && !hasAnyLayerImage {
                     VStack(spacing: 8) {
@@ -1771,6 +2042,23 @@ private struct DrawingEditorView: View {
                         .background(.ultraThinMaterial, in: Capsule())
                         .padding(.bottom, 14)
                     }
+                }
+                if isViewportTransformed {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Button { resetViewport() } label: {
+                                Label("\(Int((viewportScale * 100).rounded()))% · Reset",
+                                      systemImage: "arrow.up.left.and.arrow.down.right")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer()
+                    }
+                    .padding(12)
                 }
                 if selectionKind != nil {
                     VStack {
@@ -1814,26 +2102,32 @@ private struct DrawingEditorView: View {
                     let below = document.layers[index - 1]
                     var clip = Path()
                     if below.imagePNG != nil {
-                        clip.addRect(CGRect(x: 0, y: 0, width: CGFloat(max(project.width, 1)),
-                                            height: CGFloat(max(project.height, 1))))
+                        clip.addRect(CGRect(x: 0, y: 0, width: CGFloat(canvasWidth),
+                                            height: CGFloat(canvasHeight)))
                     }
                     for stroke in layerStrokes(below, document: document) where !stroke.erased {
                         clip.addPath(stroke.silhouettePath)
                     }
                     layerContext.clip(to: clip)
                 }
-                if let image = layerImages[layer.id] {
+                if layer.id == document.selectedLayerID, let preview = adjustmentPreviewImage {
+                    // Live HSB/blur preview replaces image + strokes while the
+                    // adjustments sheet is open; nothing is saved until Apply.
+                    layerContext.draw(Image(uiImage: preview),
+                                      in: CGRect(x: 0, y: 0, width: CGFloat(canvasWidth),
+                                                 height: CGFloat(canvasHeight)))
+                } else if let image = layerImages[layer.id] {
                     layerContext.draw(Image(uiImage: image),
-                                      in: CGRect(x: 0, y: 0, width: CGFloat(max(project.width, 1)),
-                                                 height: CGFloat(max(project.height, 1))))
+                                      in: CGRect(x: 0, y: 0, width: CGFloat(canvasWidth),
+                                                 height: CGFloat(canvasHeight)))
                 }
-                if layer.id == document.selectedLayerID {
+                if layer.id == document.selectedLayerID && adjustmentPreviewImage == nil {
                     for stroke in strokes { drawStroke(stroke, in: layerContext) }
                     if let activeStroke {
                         drawStroke(activeStroke, in: layerContext)
                         if symmetryOn { drawStroke(mirrored(activeStroke), in: layerContext) }
                     }
-                } else {
+                } else if !(layer.id == document.selectedLayerID && adjustmentPreviewImage != nil) {
                     for stroke in layerStrokes(layer, document: document) {
                         drawStroke(stroke, in: layerContext)
                     }
@@ -1845,26 +2139,107 @@ private struct DrawingEditorView: View {
     private func layerStrokes(_ layer: CanvasLayer, document: CanvasDocument) -> [Stroke] {
         if layer.id == document.selectedLayerID { return strokes }
         return layer.strokes.map {
-            CanvasStore.editorStroke($0, layerOpacity: 1, width: project.width, height: project.height)
+            CanvasStore.editorStroke($0, layerOpacity: 1, width: canvasWidth, height: canvasHeight)
         }
     }
 
     private func mirrored(_ stroke: Stroke) -> Stroke {
         var copy = stroke
         copy.id = UUID()
-        copy.points = stroke.points.map { CGPoint(x: CGFloat(project.width) - $0.x, y: $0.y) }
+        copy.points = stroke.points.map { CGPoint(x: CGFloat(canvasWidth) - $0.x, y: $0.y) }
         return copy
     }
 
+    /// Maps a point in canvas (surface) coordinates to document pixels,
+    /// inverting the viewport zoom/pan transform used when rendering.
     private func documentPoint(_ location: CGPoint, surfaceSize: CGSize) -> CGPoint {
-        let scaleX = CGFloat(project.width) / max(surfaceSize.width - 16, 1)
-        let scaleY = CGFloat(project.height) / max(surfaceSize.height - 16, 1)
-        return CGPoint(x: location.x * scaleX, y: location.y * scaleY)
+        let contentSize = CGSize(width: max(surfaceSize.width - 16, 1),
+                                 height: max(surfaceSize.height - 16, 1))
+        let center = CGPoint(x: contentSize.width / 2, y: contentSize.height / 2)
+        let unzoomed = CGPoint(
+            x: center.x + (location.x - center.x - viewportOffset.width) / viewportScale,
+            y: center.y + (location.y - center.y - viewportOffset.height) / viewportScale)
+        return CGPoint(x: unzoomed.x / contentSize.width * CGFloat(canvasWidth),
+                       y: unzoomed.y / contentSize.height * CGFloat(canvasHeight))
+    }
+
+    // MARK: Viewport zoom and pan
+
+    private func viewportGestureBegan() {
+        viewportGestureActive = true
+        viewportGestureStartScale = viewportScale
+        viewportGestureStartOffset = viewportOffset
+        viewportGestureAnchor = nil
+        // A second finger means zoom/pan, not drawing: cancel the stroke
+        // the first finger may have started (and its undo entry).
+        if activeStroke != nil {
+            activeStroke = nil
+            if activeStrokeUndoPushed { _ = undoStack.popLast() }
+            activeStrokeUndoPushed = false
+        }
+        selectionPoints.removeAll()
+    }
+
+    private func viewportGestureChanged(scale: CGFloat, translation: CGSize,
+                                        center: CGPoint, surfaceSize: CGSize) {
+        guard viewportGestureActive else { return }
+        let contentSize = CGSize(width: max(surfaceSize.width - 16, 1),
+                                 height: max(surfaceSize.height - 16, 1))
+        let surfaceCenter = CGPoint(x: contentSize.width / 2, y: contentSize.height / 2)
+        // Anchor: the unzoomed surface point under the pinch center when the
+        // gesture started must stay under the (moving) pinch center.
+        if viewportGestureAnchor == nil {
+            viewportGestureAnchor = CGPoint(
+                x: surfaceCenter.x + (center.x - surfaceCenter.x - viewportGestureStartOffset.width)
+                    / viewportGestureStartScale,
+                y: surfaceCenter.y + (center.y - surfaceCenter.y - viewportGestureStartOffset.height)
+                    / viewportGestureStartScale)
+        }
+        guard let anchor = viewportGestureAnchor else { return }
+        let newScale = min(max(viewportGestureStartScale * scale, 0.5), 8)
+        viewportScale = newScale
+        // The pinch center already moves with a two-finger pan, so the pan
+        // translation is not added again (that would double the movement).
+        _ = translation
+        viewportOffset = CGSize(
+            width: center.x - surfaceCenter.x - (anchor.x - surfaceCenter.x) * newScale,
+            height: center.y - surfaceCenter.y - (anchor.y - surfaceCenter.y) * newScale)
+        clampViewportOffset(contentSize: contentSize)
+    }
+
+    private func viewportGestureEnded() {
+        viewportGestureActive = false
+        viewportGestureAnchor = nil
+        // The one-finger drag gesture also ends around now; ignore its tail
+        // so lifting fingers after a pinch does not leave a dot.
+        suppressDrawingUntil = Date().addingTimeInterval(0.25)
+        if viewportScale <= 0.51 {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                viewportScale = 1
+                viewportOffset = .zero
+            }
+        }
+    }
+
+    private func clampViewportOffset(contentSize: CGSize) {
+        let maxX = contentSize.width * viewportScale * 0.75
+        let maxY = contentSize.height * viewportScale * 0.75
+        viewportOffset.width = min(max(viewportOffset.width, -maxX), maxX)
+        viewportOffset.height = min(max(viewportOffset.height, -maxY), maxY)
+    }
+
+    private func resetViewport() {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            viewportScale = 1
+            viewportOffset = .zero
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     private func dragChanged(_ value: DragGesture.Value, surfaceSize: CGSize) {
+        guard !viewportGestureActive, Date() >= suppressDrawingUntil else { return }
         let point = documentPoint(value.location, surfaceSize: surfaceSize)
-        let scale = Double(project.width) / Double(max(surfaceSize.width - 16, 1))
+        let scale = Double(canvasWidth) / Double(max(surfaceSize.width - 16, 1)) / Double(viewportScale)
 
         if selectionKind != nil {
             selectionPoints.append(point)
@@ -1901,6 +2276,7 @@ private struct DrawingEditorView: View {
             switch tool {
             case .brush, .eraser:
                 pushUndo()
+                activeStrokeUndoPushed = true
                 let erase = tool == .eraser
                 activeStroke = Stroke(points: [point], color: erase ? .white : color,
                                       width: CGFloat(erase ? brushSize * 2.4 * scale : brushSize * scale),
@@ -1908,6 +2284,7 @@ private struct DrawingEditorView: View {
             case .smudge:
                 if let sampled = sampleColor(at: point, radius: brushSize * scale * 2.2) {
                     pushUndo()
+                    activeStrokeUndoPushed = true
                     activeStroke = Stroke(points: [point], color: sampled,
                                           width: CGFloat(brushSize * 1.8 * scale),
                                           erased: false, opacity: 0.28, brush: .watercolor)
@@ -1916,13 +2293,26 @@ private struct DrawingEditorView: View {
                 break
             }
         } else {
-            activeStroke?.points.append(point)
+            if streamlineOn, let last = activeStroke?.points.last {
+                // Streamline: pull each new point toward the finger instead
+                // of jumping to it, and drop sub-pixel jitter. QuickShape's
+                // hold-still detection still uses the raw point below.
+                let distance = hypot(point.x - last.x, point.y - last.y)
+                if distance > CGFloat(scale) * 0.35 {
+                    let pull: CGFloat = 0.55
+                    activeStroke?.points.append(CGPoint(
+                        x: last.x + (point.x - last.x) * pull,
+                        y: last.y + (point.y - last.y) * pull))
+                }
+            } else {
+                activeStroke?.points.append(point)
+            }
             if tool == .smudge, let sampled = sampleColor(at: point, radius: brushSize * scale * 2.2),
                let current = activeStroke?.color {
                 activeStroke?.color = mixedColor(current, sampled, fraction: 0.35)
             }
             if let anchor = anchorPoint,
-               hypot(point.x - anchor.x, point.y - anchor.y) > CGFloat(project.width) * 0.01 {
+               hypot(point.x - anchor.x, point.y - anchor.y) > CGFloat(canvasWidth) * 0.01 {
                 anchorPoint = point
                 lastSignificantMoveTime = Date()
             }
@@ -1932,6 +2322,10 @@ private struct DrawingEditorView: View {
 
     private func dragEnded(_ value: DragGesture.Value, surfaceSize: CGSize) {
         defer { lastDocumentPoint = nil }
+        guard !viewportGestureActive, Date() >= suppressDrawingUntil else {
+            activeStroke = nil
+            return
+        }
         if selectionKind != nil {
             finishSelection()
             return
@@ -1946,6 +2340,14 @@ private struct DrawingEditorView: View {
         }
         guard var finished = activeStroke else { return }
         activeStroke = nil
+        activeStrokeUndoPushed = false
+        if streamlineOn, tool == .brush || tool == .eraser || tool == .smudge {
+            let endPoint = documentPoint(value.location, surfaceSize: surfaceSize)
+            if let last = finished.points.last,
+               hypot(endPoint.x - last.x, endPoint.y - last.y) > 1 {
+                finished.points.append(endPoint)
+            }
+        }
         if tool == .brush, shouldQuickShape(finished) {
             finished.points = quickShapePoints(finished.points)
         }
@@ -1958,16 +2360,19 @@ private struct DrawingEditorView: View {
         }
         strokes.append(finished)
         if symmetryOn { strokes.append(mirrored(finished)) }
+        if tool == .brush { recordRecentColor(color) }
     }
 
     private func handleLongPress() {
         // Cancel the dot the drag gesture started, then run the assigned action.
+        guard !viewportGestureActive else { return }
         if activeStroke != nil {
             activeStroke = nil
-            _ = undoStack.popLast()
+            if activeStrokeUndoPushed { _ = undoStack.popLast() }
+            activeStrokeUndoPushed = false
         }
         if gestureSettings.longPress == .eyedropper, let point = lastDocumentPoint {
-            pickColor(at: point, radius: max(CGFloat(project.width) * 0.04, 30))
+            pickColor(at: point, radius: max(CGFloat(canvasWidth) * 0.04, 30))
         } else {
             performGestureAction(gestureSettings.longPress)
         }
@@ -1980,7 +2385,7 @@ private struct DrawingEditorView: View {
         case .clearLayer: clear()
         case .eyedropper:
             if let point = lastDocumentPoint {
-                pickColor(at: point, radius: max(CGFloat(project.width) * 0.04, 30))
+                pickColor(at: point, radius: max(CGFloat(canvasWidth) * 0.04, 30))
             } else {
                 previousTool = tool
                 tool = .eyedropper
@@ -2012,10 +2417,10 @@ private struct DrawingEditorView: View {
             if let best { return best.color }
             if let image = layerImages[layer.id],
                point.x >= 0, point.y >= 0,
-               point.x <= CGFloat(project.width), point.y <= CGFloat(project.height),
+               point.x <= CGFloat(canvasWidth), point.y <= CGFloat(canvasHeight),
                let pixel = DocumentRenderer.samplePixel(image,
-                                                        normalizedX: point.x / CGFloat(max(project.width, 1)),
-                                                        normalizedY: point.y / CGFloat(max(project.height, 1))) {
+                                                        normalizedX: point.x / CGFloat(canvasWidth),
+                                                        normalizedY: point.y / CGFloat(canvasHeight)) {
                 return pixel
             }
         }
@@ -2024,6 +2429,17 @@ private struct DrawingEditorView: View {
 
     private func pickColor(at point: CGPoint, radius: Double) {
         color = sampleColor(at: point, radius: radius) ?? backgroundColor
+        recordRecentColor(color)
+    }
+
+    private func recordRecentColor(_ newColor: Color) {
+        let entry = DBColor(newColor)
+        recentColors.removeAll {
+            abs($0.r - entry.r) < 0.01 && abs($0.g - entry.g) < 0.01 && abs($0.b - entry.b) < 0.01
+        }
+        recentColors.insert(entry, at: 0)
+        if recentColors.count > 14 { recentColors = Array(recentColors.prefix(14)) }
+        CanvasStore.saveRecentColors(recentColors)
     }
 
     // MARK: QuickShape, alpha lock, selection, ColorDrop
@@ -2138,20 +2554,20 @@ private struct DrawingEditorView: View {
                             y: editorPoint.y - canvasFrame.minY - 8)
         guard local.x >= 0, local.y >= 0,
               local.x <= canvasFrame.width - 16, local.y <= canvasFrame.height - 16 else { return }
-        let point = CGPoint(x: local.x / (canvasFrame.width - 16) * CGFloat(project.width),
-                            y: local.y / (canvasFrame.height - 16) * CGFloat(project.height))
+        let point = documentPoint(local, surfaceSize: canvasFrame.size)
         // Fill the topmost closed shape on the current layer containing the drop.
         if !isLayerLocked,
            let shape = strokes.reversed().first(where: { stroke in
                guard !stroke.erased, !stroke.filled, stroke.points.count >= 3,
                      let first = stroke.points.first, let last = stroke.points.last else { return false }
                let closed = hypot(last.x - first.x, last.y - first.y)
-                   < max(stroke.width * 2, CGFloat(project.width) * 0.02)
+                   < max(stroke.width * 2, CGFloat(canvasWidth) * 0.02)
                return closed && pointInPolygon(point, polygon: stroke.points)
            }) {
             pushUndo()
             strokes.append(Stroke(points: shape.points, color: color, width: shape.width,
                                   opacity: opacity / 100, brush: brush, filled: true))
+            recordRecentColor(color)
             return
         }
         // Otherwise the drop becomes the canvas background color.
@@ -2170,6 +2586,10 @@ private struct DrawingEditorView: View {
                 ColorPicker("Custom color",selection:$color,supportsOpacity:false)
                 Text("PREDEFINED COLORS").font(.caption.bold()).foregroundStyle(.secondary)
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:7),spacing:10){ForEach(Array(DBPalette.colors.enumerated()),id:\.offset){_,c in Button { color = c } label: { Circle().fill(c).frame(width:30,height:30) } }}
+                if !recentColors.isEmpty {
+                    Text("RECENT").font(.caption.bold()).foregroundStyle(.secondary)
+                    LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:7),spacing:10){ForEach(Array(recentColors.enumerated()),id:\.offset){_,c in Button { color = c.color } label: { Circle().fill(c.color).frame(width:30,height:30).overlay(Circle().stroke(.white.opacity(0.25))) } }}
+                }
                 HStack{Text("FAVORITES").font(.caption.bold());Spacer();Button("Save current"){let c=DBColor(color);favoriteColors.append(c);CanvasStore.saveFavorites(favoriteColors)}}
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:7),spacing:10){ForEach(Array(favoriteColors.enumerated()),id:\.offset){i,c in Button { color = c.color } label: { Circle().fill(c.color).frame(width:30,height:30) }.contextMenu { Button("Remove",role:.destructive) { favoriteColors.remove(at:i); CanvasStore.saveFavorites(favoriteColors) } } }}
                 Spacer(minLength:0)
@@ -2193,6 +2613,17 @@ private struct DrawingEditorView: View {
                     Toggle(isOn: $symmetryOn) {
                         Label("Vertical symmetry", systemImage: "square.split.2x1")
                     }
+                    Button { rotateCanvas(clockwise: true); showActions = false } label: {
+                        Label("Rotate canvas 90° clockwise", systemImage: "rotate.right")
+                    }
+                    Button { rotateCanvas(clockwise: false); showActions = false } label: {
+                        Label("Rotate canvas 90° counterclockwise", systemImage: "rotate.left")
+                    }
+                    if isViewportTransformed {
+                        Button { resetViewport(); showActions = false } label: {
+                            Label("Reset zoom", systemImage: "arrow.up.left.and.arrow.down.right")
+                        }
+                    }
                 }
                 Section("Add") {
                     Button { showActions = false; showInsertPhoto = true } label: {
@@ -2213,6 +2644,12 @@ private struct DrawingEditorView: View {
                     .disabled(isLayerLocked)
                 }
                 Section("Preferences") {
+                    Toggle(isOn: $streamlineOn) {
+                        Label("Streamline stabilization", systemImage: "scribble.variable")
+                    }
+                    .onChange(of: streamlineOn) { _, newValue in
+                        UserDefaults.standard.set(newValue, forKey: "dreambyte.canvas.streamline")
+                    }
                     Button { showActions = false; showGestureControls = true } label: {
                         Label("Gesture controls", systemImage: "hand.tap")
                     }
@@ -2234,7 +2671,15 @@ private struct DrawingEditorView: View {
                     adjustmentSlider("Hue", value: $adjHue, range: -0.5...0.5)
                     adjustmentSlider("Saturation", value: $adjSaturation, range: -1...1)
                     adjustmentSlider("Brightness", value: $adjBrightness, range: -1...1)
-                    Text("Applies to the strokes on the selected layer.")
+                    Text("Applies to the selected layer, including its image.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Gaussian blur") {
+                    HStack {
+                        Slider(value: $adjBlur, in: 0...100).disabled(isLayerLocked)
+                        Text("\(Int(adjBlur))%").font(.caption.monospacedDigit()).frame(width: 44)
+                    }
+                    Text("Pre-rendered blur over the selected layer, image included. Applying turns the layer into an image; undo brings the strokes back.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Layer opacity") {
@@ -2246,6 +2691,10 @@ private struct DrawingEditorView: View {
             }
             .scrollContentBackground(.hidden)
             .background(DBTheme.navy)
+            .onChange(of: adjHue) { _, _ in updateAdjustmentPreview() }
+            .onChange(of: adjSaturation) { _, _ in updateAdjustmentPreview() }
+            .onChange(of: adjBrightness) { _, _ in updateAdjustmentPreview() }
+            .onChange(of: adjBlur) { _, _ in updateAdjustmentPreview() }
             .navigationTitle("Adjustments")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2255,13 +2704,13 @@ private struct DrawingEditorView: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 
     private func adjustmentSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.subheadline)
-            Slider(value: value, in: range)
+            Slider(value: value, in: range).disabled(isLayerLocked)
         }
     }
 
@@ -2331,7 +2780,10 @@ private struct DrawingEditorView: View {
             document = doc
             refreshLayerImages(doc)
             strokes = editorStrokes(for: doc)
+            viewportScale = 1
+            viewportOffset = .zero
             try? CanvasDocumentStore.save(&doc)
+            onCanvasSizeChanged(project.id, doc.width, doc.height)
             saveAll(forceThumbnail: true)
             return
         }
@@ -2345,7 +2797,7 @@ private struct DrawingEditorView: View {
             currentStrokes = strokes
         } else if let layer = doc.layers.first(where: { $0.id == entry.layerID }) {
             currentStrokes = layer.strokes.map {
-                CanvasStore.editorStroke($0, layerOpacity: 1, width: project.width, height: project.height)
+                CanvasStore.editorStroke($0, layerOpacity: 1, width: doc.width, height: doc.height)
             }
         } else {
             currentStrokes = []
@@ -2412,8 +2864,8 @@ private struct DrawingEditorView: View {
         pushUndo()
         for index in strokes.indices {
             strokes[index].points = strokes[index].points.map { point in
-                horizontal ? CGPoint(x: CGFloat(project.width) - point.x, y: point.y)
-                           : CGPoint(x: point.x, y: CGFloat(project.height) - point.y)
+                horizontal ? CGPoint(x: CGFloat(canvasWidth) - point.x, y: point.y)
+                           : CGPoint(x: point.x, y: CGFloat(canvasHeight) - point.y)
             }
         }
         saveAll(forceThumbnail: false)
@@ -2422,7 +2874,7 @@ private struct DrawingEditorView: View {
     private func applyTransformScale() {
         guard !isLayerLocked, transformScale != 1 else { return }
         pushUndo()
-        let center = CGPoint(x: CGFloat(project.width) / 2, y: CGFloat(project.height) / 2)
+        let center = CGPoint(x: CGFloat(canvasWidth) / 2, y: CGFloat(canvasHeight) / 2)
         let factor = CGFloat(transformScale)
         for index in strokes.indices {
             strokes[index].points = strokes[index].points.map { point in
@@ -2434,20 +2886,116 @@ private struct DrawingEditorView: View {
         saveAll(forceThumbnail: false)
     }
 
+    // MARK: Adjustments (HSB + pre-rendered blur, image included)
+
+    /// Renders the selected layer (image + strokes, without layer opacity)
+    /// at preview resolution so slider changes can preview live.
+    private func prepareAdjustmentPreview() {
+        clearAdjustmentPreview()
+        guard !isLayerLocked else { return }
+        syncDocument()
+        guard let doc = document,
+              let layer = doc.layers.first(where: { $0.id == doc.selectedLayerID }) else { return }
+        let longest = CGFloat(max(doc.width, doc.height))
+        let scale = min(1, 1400 / max(longest, 1))
+        adjustmentBaseImage = DocumentRenderer.renderLayer(layer, document: doc,
+                                                           scale: scale, includeOpacity: false)
+    }
+
+    private func updateAdjustmentPreview() {
+        guard let base = adjustmentBaseImage else { return }
+        if adjHue == 0 && adjSaturation == 0 && adjBrightness == 0 && adjBlur == 0 {
+            adjustmentPreviewImage = nil
+            return
+        }
+        let previewScale = base.size.width / CGFloat(canvasWidth)
+        adjustmentPreviewImage = DocumentRenderer.adjustedLayerImage(
+            base, hue: adjHue, saturation: adjSaturation, brightness: adjBrightness,
+            blurRadius: blurRadiusPixels * previewScale)
+    }
+
+    private func clearAdjustmentPreview() {
+        adjustmentBaseImage = nil
+        adjustmentPreviewImage = nil
+    }
+
+    /// Blur slider (0...100%) mapped to a Gaussian radius in document pixels.
+    private var blurRadiusPixels: CGFloat {
+        CGFloat(adjBlur) / 100 * CGFloat(min(canvasWidth, canvasHeight)) * 0.04
+    }
+
     private func applyAdjustments() {
+        syncDocument()
         guard var doc = document else { return }
         let index = doc.layers.firstIndex(where: { $0.id == doc.selectedLayerID }) ?? 0
-        if doc.layers.indices.contains(index) {
-            doc.layers[index].opacity = min(max(adjLayerOpacity, 0), 1)
+        guard doc.layers.indices.contains(index) else { return }
+        doc.layers[index].opacity = min(max(adjLayerOpacity, 0), 1)
+        let hasHSB = adjHue != 0 || adjSaturation != 0 || adjBrightness != 0
+        let hasBlur = adjBlur > 0
+        if !isLayerLocked && (hasHSB || hasBlur) {
+            if hasBlur || doc.layers[index].imagePNG != nil {
+                // Rasterize image + strokes together so the filter reaches
+                // the image too; full-document snapshot makes it undoable.
+                undoStack.append(UndoEntry(layerID: doc.selectedLayerID, strokes: strokes,
+                                           documentSnapshot: doc))
+                redoStack.removeAll()
+                let rendered = DocumentRenderer.renderLayer(doc.layers[index], document: doc,
+                                                            scale: 1, includeOpacity: false)
+                let adjusted = DocumentRenderer.adjustedLayerImage(
+                    rendered, hue: adjHue, saturation: adjSaturation,
+                    brightness: adjBrightness, blurRadius: blurRadiusPixels)
+                doc.layers[index].imagePNG = adjusted.pngData()
+                doc.layers[index].strokes = []
+                document = doc
+                refreshLayerImages(doc)
+                strokes = []
+            } else {
+                // Strokes only: keep them vector, recolor in place.
+                document = doc
+                pushUndo()
+                for strokeIndex in strokes.indices where !strokes[strokeIndex].erased {
+                    strokes[strokeIndex].color = adjustedColor(strokes[strokeIndex].color)
+                }
+            }
+        } else {
             document = doc
         }
-        if !isLayerLocked && (adjHue != 0 || adjSaturation != 0 || adjBrightness != 0) {
-            pushUndo()
-            for strokeIndex in strokes.indices where !strokes[strokeIndex].erased {
-                strokes[strokeIndex].color = adjustedColor(strokes[strokeIndex].color)
+        clearAdjustmentPreview()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        saveAll(forceThumbnail: true)
+    }
+
+    /// Rotates the whole canvas 90 degrees: dimensions swap, every stroke
+    /// point and layer image rotates with it. Snapshot undo reverts it.
+    private func rotateCanvas(clockwise: Bool) {
+        saveAll(forceThumbnail: false)
+        guard var doc = document else { return }
+        undoStack.append(UndoEntry(layerID: doc.selectedLayerID, strokes: strokes,
+                                   documentSnapshot: doc))
+        redoStack.removeAll()
+        for layerIndex in doc.layers.indices {
+            for strokeIndex in doc.layers[layerIndex].strokes.indices {
+                doc.layers[layerIndex].strokes[strokeIndex].points =
+                    doc.layers[layerIndex].strokes[strokeIndex].points.map { point in
+                        clockwise ? CanvasDocumentPoint(x: 1 - point.y, y: point.x)
+                                  : CanvasDocumentPoint(x: point.y, y: 1 - point.x)
+                    }
+            }
+            if let data = doc.layers[layerIndex].imagePNG, let image = UIImage(data: data) {
+                doc.layers[layerIndex].imagePNG =
+                    DocumentRenderer.rotatedImage(image, clockwise: clockwise).pngData()
             }
         }
+        swap(&doc.width, &doc.height)
+        document = doc
+        refreshLayerImages(doc)
+        strokes = editorStrokes(for: doc)
+        viewportScale = 1
+        viewportOffset = .zero
+        try? CanvasDocumentStore.save(&doc)
+        onCanvasSizeChanged(project.id, doc.width, doc.height)
         saveAll(forceThumbnail: true)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
 
     private func adjustedColor(_ color: Color) -> Color {
@@ -2485,7 +3033,7 @@ private struct DrawingEditorView: View {
     private func addText(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, document != nil else { return }
-        let size = CGSize(width: CGFloat(max(project.width, 1)), height: CGFloat(max(project.height, 1)))
+        let size = CGSize(width: CGFloat(canvasWidth), height: CGFloat(canvasHeight))
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = false
