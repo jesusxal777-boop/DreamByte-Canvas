@@ -24,9 +24,23 @@ struct CanvasDocument: Codable, Identifiable {
         self.createdAt = Date()
         self.modifiedAt = Date()
         self.backgroundRGBA = backgroundRGBA
-        self.importedImagePNG = importedImagePNG
-        self.layers = [first]
+        // The imported image is a real layer now, not a fixed background.
+        self.importedImagePNG = nil
+        if let importedImagePNG {
+            let imageLayer = CanvasLayer(name: "Imported image", imagePNG: importedImagePNG)
+            self.layers = [imageLayer, first]
+        } else {
+            self.layers = [first]
+        }
         self.selectedLayerID = first.id
+    }
+
+    /// Moves a legacy fixed imported image into a real bottom layer.
+    mutating func migrateImportedImage() {
+        guard let importedImagePNG else { return }
+        layers.insert(CanvasLayer(name: "Imported image", imagePNG: importedImagePNG), at: 0)
+        self.importedImagePNG = nil
+        modifiedAt = Date()
     }
 
     var maximumLayers: Int { CanvasLayerBudget.maximumLayers(width: width, height: height) }
@@ -66,13 +80,16 @@ struct CanvasLayer: Codable, Identifiable {
     var isLocked: Bool?
     var alphaLock: Bool?
     var clippingMask: Bool?
+    /// Optional so older .cnvs documents still decode. When present, this
+    /// layer carries a full-canvas image under its strokes.
+    var imagePNG: Data?
 
     var locked: Bool { isLocked ?? false }
     var alphaLocked: Bool { alphaLock ?? false }
     var isClippingMask: Bool { clippingMask ?? false }
 
     init(id: UUID = UUID(), name: String, isVisible: Bool = true, opacity: Double = 1, strokes: [CanvasDocumentStroke] = [],
-         isLocked: Bool? = nil, alphaLock: Bool? = nil, clippingMask: Bool? = nil) {
+         isLocked: Bool? = nil, alphaLock: Bool? = nil, clippingMask: Bool? = nil, imagePNG: Data? = nil) {
         self.id = id
         self.name = name
         self.isVisible = isVisible
@@ -81,6 +98,7 @@ struct CanvasLayer: Codable, Identifiable {
         self.isLocked = isLocked
         self.alphaLock = alphaLock
         self.clippingMask = clippingMask
+        self.imagePNG = imagePNG
     }
 }
 
@@ -164,7 +182,9 @@ enum CanvasDocumentStore {
     static func decode(_ data: Data) throws -> CanvasDocument {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(CanvasDocument.self, from: data)
+        var document = try decoder.decode(CanvasDocument.self, from: data)
+        document.migrateImportedImage()
+        return document
     }
 
     static func load(id: UUID) throws -> CanvasDocument {

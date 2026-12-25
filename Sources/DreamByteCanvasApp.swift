@@ -504,6 +504,7 @@ private enum CanvasStore {
   mutateDocument(id) { doc in
    guard let i=doc.layers.firstIndex(where:{$0.id == layerID}), i>0 else{return}
    let upper=doc.layers[i]
+   if doc.layers[i-1].imagePNG == nil { doc.layers[i-1].imagePNG = upper.imagePNG }
    doc.layers[i-1].strokes.append(contentsOf:upper.strokes)
    doc.layers.remove(at:i)
    doc.selectedLayerID=doc.layers[i-1].id
@@ -515,6 +516,21 @@ private enum CanvasStore {
    let destination=i+offset
    guard doc.layers.indices.contains(destination) else{return}
    doc.moveLayer(from:i,to:destination)
+  }
+ }
+ static func setLayerOrder(_ id:UUID,orderedIDs:[UUID]) {
+  mutateDocument(id) { doc in
+   let byID = Dictionary(uniqueKeysWithValues: doc.layers.map { ($0.id, $0) })
+   let reordered = orderedIDs.compactMap { byID[$0] }
+   guard reordered.count == doc.layers.count else { return }
+   doc.layers = reordered
+  }
+ }
+ static func renameDocument(_ id:UUID,name:String) {
+  mutateDocument(id) { doc in
+   let trimmed = name.trimmingCharacters(in:.whitespacesAndNewlines)
+   guard !trimmed.isEmpty else { return }
+   doc.name = trimmed
   }
  }
  static func toggleLayerFlag(_ id:UUID,layerID:UUID,flag:String) {
@@ -559,9 +575,6 @@ private enum DocumentRenderer {
             let fullRect = CGRect(x: 0, y: 0, width: docWidth, height: docHeight)
             cg.setFillColor(UIColor(backgroundColor(document)).cgColor)
             cg.fill(fullRect)
-            if let data = document.importedImagePNG, let image = UIImage(data: data) {
-                image.draw(in: fullRect)
-            }
             var previousLayer: CanvasLayer?
             for layer in document.layers where layer.isVisible {
                 let layerImage = renderLayer(layer, document: document, scale: scale)
@@ -586,6 +599,11 @@ private enum DocumentRenderer {
         return renderer.image { rendererContext in
             let cg = rendererContext.cgContext
             cg.scaleBy(x: scale, y: scale)
+            if let data = layer.imagePNG, let image = UIImage(data: data) {
+                image.draw(in: CGRect(x: 0, y: 0, width: CGFloat(max(document.width, 1)),
+                                      height: CGFloat(max(document.height, 1))),
+                           blendMode: .normal, alpha: CGFloat(min(max(layer.opacity, 0), 1)))
+            }
             for item in layer.strokes {
                 let stroke = CanvasStore.editorStroke(item, layerOpacity: layer.opacity,
                                                       width: document.width, height: document.height)
@@ -596,6 +614,10 @@ private enum DocumentRenderer {
 
     private static func clipToSilhouette(of layer: CanvasLayer, document: CanvasDocument, in cg: CGContext) {
         var clip = Path()
+        if layer.imagePNG != nil {
+            clip.addRect(CGRect(x: 0, y: 0, width: CGFloat(max(document.width, 1)),
+                                height: CGFloat(max(document.height, 1))))
+        }
         for item in layer.strokes where !item.isEraser {
             let stroke = CanvasStore.editorStroke(item, layerOpacity: 1,
                                                   width: document.width, height: document.height)
@@ -705,6 +727,8 @@ struct DreamByteRootView: View {
     @State private var surfaceStyle: SurfaceStyle = .classic
     @State private var exportItem: SharePayload?
     @State private var showPreview: CanvasProject?
+    @State private var renameProjectTarget: CanvasProject?
+    @State private var renameProjectText = ""
 
     private var glass: Bool { surfaceStyle != .classic }
 
@@ -714,7 +738,8 @@ struct DreamByteRootView: View {
                 DrawingEditorView(project: project, surfaceStyle: surfaceStyle, zoomNamespace: canvasZoom,
                                   onBack: { withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { activeProject = nil } },
                                   onExport: { exportItem = $0 },
-                                  onThumbnail: { id, image in updateThumbnail(id: id, image: image) })
+                                  onThumbnail: { id, image in updateThumbnail(id: id, image: image) },
+                                  onRename: { id, name in renameProject(id: id, name: name) })
                 .transition(.opacity)
             } else {
                 gallery
@@ -779,6 +804,29 @@ struct DreamByteRootView: View {
                 photoItem = nil
             }
         }
+        .alert("Rename project", isPresented: Binding(get: { renameProjectTarget != nil },
+                                                      set: { if !$0 { renameProjectTarget = nil } })) {
+            TextField("Project name", text: $renameProjectText)
+            Button("Cancel", role: .cancel) { renameProjectTarget = nil }
+            Button("Save") {
+                if let target = renameProjectTarget {
+                    renameProject(id: target.id, name: renameProjectText)
+                }
+                renameProjectTarget = nil
+            }
+        }
+    }
+
+    private func renameProject(id: UUID, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let index = projects.firstIndex(where: { $0.id == id }) {
+            projects[index].name = trimmed
+            projects[index].updated = Date()
+            CanvasStore.saveProjects(projects)
+        }
+        if activeProject?.id == id { activeProject?.name = trimmed }
+        CanvasStore.renameDocument(id, name: trimmed)
     }
 
     private func updateThumbnail(id: UUID, image: UIImage) {
@@ -829,10 +877,11 @@ struct DreamByteRootView: View {
 
     private func addPhotoProject(image: UIImage, name: String) {
         let size = image.size
-        let project = CanvasProject(name: name, width: max(Int(size.width), 1), height: max(Int(size.height), 1),
+        var project = CanvasProject(name: name, width: max(Int(size.width), 1), height: max(Int(size.height), 1),
                                     tint: DBTheme.blue, preview: image)
         var document = CanvasDocument(id: project.id, name: project.name, width: project.width, height: project.height, importedImagePNG: image.pngData())
         try? CanvasDocumentStore.save(&document)
+        project.preview = DocumentRenderer.render(document, maxSide: 600)
         projects.insert(project, at: 0)
         CanvasStore.saveProjects(projects)
     }
@@ -896,6 +945,12 @@ struct DreamByteRootView: View {
         HStack(spacing: 0) {
             selectionAction("Stack", symbol: "square.stack.3d.up") { }
             selectionAction("Preview", symbol: "eye") { if let item = projects.first(where: { selectedIDs.contains($0.id) }) { showPreview = item } }
+            selectionAction("Rename", symbol: "pencil") {
+                if let item = projects.first(where: { selectedIDs.contains($0.id) }) {
+                    renameProjectTarget = item
+                    renameProjectText = item.name
+                }
+            }
             selectionAction("Share", symbol: "square.and.arrow.up") { shareSelected() }
             selectionAction("Duplicate", symbol: "plus.square.on.square") { duplicateSelected() }
             selectionAction("Delete", symbol: "trash", tint: .red) { deleteSelected() }
@@ -1271,6 +1326,15 @@ private struct BrushPreview: View {
 
 private enum SelectionKind { case rectangle, freehand }
 
+/// One undo/redo step. Normal edits remember which layer they touched, so
+/// history survives opening the layers sheet and switching layers. Canvas
+/// flip stores a full document snapshot instead.
+private struct UndoEntry {
+    var layerID: UUID
+    var strokes: [Stroke]
+    var documentSnapshot: CanvasDocument?
+}
+
 private struct DrawingEditorView: View {
     let project: CanvasProject
     let surfaceStyle: SurfaceStyle
@@ -1278,13 +1342,17 @@ private struct DrawingEditorView: View {
     let onBack: () -> Void
     let onExport: (SharePayload) -> Void
     let onThumbnail: (UUID, UIImage) -> Void
+    let onRename: (UUID, String) -> Void
 
     @State private var document: CanvasDocument?
     @State private var strokes: [Stroke] = []
     @State private var activeStroke: Stroke?
-    @State private var importedImage: UIImage?
-    @State private var undoStack: [[Stroke]] = []
-    @State private var redoStack: [[Stroke]] = []
+    @State private var layerImages: [UUID: UIImage] = [:]
+    @State private var undoStack: [UndoEntry] = []
+    @State private var redoStack: [UndoEntry] = []
+    @State private var projectName: String = ""
+    @State private var showRenameProject = false
+    @State private var renameProjectText = ""
     @State private var tool: DrawingTool = .brush
     @State private var previousTool: DrawingTool = .brush
     @State private var brush: BrushKind = .pencil
@@ -1354,13 +1422,12 @@ private struct DrawingEditorView: View {
         .onAppear { loadEditor() }
         .onDisappear { saveAll(forceThumbnail: true) }
         .onChange(of: strokes.count) { _, _ in saveAll(forceThumbnail: false) }
-        .sheet(isPresented: $showLayers, onDismiss: { reloadFromDisk(); undoStack.removeAll(); redoStack.removeAll() }) {
+        .sheet(isPresented: $showLayers, onDismiss: { reloadFromDisk() }) {
             LayersSheet(projectID: project.id, width: project.width, height: project.height,
                         onSelect: { layerID in
                             saveAll(forceThumbnail: false)
                             CanvasStore.selectLayer(project.id, layerID: layerID)
                             reloadFromDisk()
-                            undoStack.removeAll(); redoStack.removeAll()
                         },
                         onAdd: { _ = CanvasStore.addLayer(project.id, width: project.width, height: project.height) })
         }
@@ -1383,6 +1450,22 @@ private struct DrawingEditorView: View {
                     insertPhoto(image)
                 }
                 insertPhotoItem = nil
+            }
+        }
+        .alert("Rename project", isPresented: $showRenameProject) {
+            TextField("Project name", text: $renameProjectText)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                let trimmed = renameProjectText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    projectName = trimmed
+                    if var doc = document {
+                        doc.name = trimmed
+                        document = doc
+                    }
+                    saveAll(forceThumbnail: false)
+                    onRename(project.id, trimmed)
+                }
             }
         }
         .alert("Add text", isPresented: $showAddText) {
@@ -1425,7 +1508,8 @@ private struct DrawingEditorView: View {
     private func loadEditor() {
         let doc = CanvasStore.loadDocument(project.id, width: project.width, height: project.height)
         document = doc
-        importedImage = doc.importedImagePNG.flatMap { UIImage(data: $0) }
+        projectName = doc.name
+        refreshLayerImages(doc)
         strokes = editorStrokes(for: doc)
         favoriteColors = CanvasStore.loadFavorites()
         gestureSettings = GestureSettings.load()
@@ -1441,13 +1525,28 @@ private struct DrawingEditorView: View {
     private func reloadFromDisk() {
         let doc = CanvasStore.loadDocument(project.id, width: project.width, height: project.height)
         document = doc
-        importedImage = doc.importedImagePNG.flatMap { UIImage(data: $0) }
+        refreshLayerImages(doc)
         strokes = editorStrokes(for: doc)
+    }
+
+    private func refreshLayerImages(_ doc: CanvasDocument) {
+        var images: [UUID: UIImage] = [:]
+        for layer in doc.layers {
+            if let data = layer.imagePNG, let image = UIImage(data: data) {
+                images[layer.id] = image
+            }
+        }
+        layerImages = images
+    }
+
+    private var hasAnyLayerImage: Bool {
+        document?.layers.contains(where: { $0.imagePNG != nil }) ?? false
     }
 
     /// Writes the live strokes into the document, saves it, and refreshes the
     /// gallery cover (throttled unless forced).
-    private func saveAll(forceThumbnail: Bool) {
+    /// Writes the live strokes into the in-memory document (no disk write).
+    private func syncDocument() {
         guard var doc = document else { return }
         if doc.layers.isEmpty {
             let layer = CanvasLayer(name: "Layer 1")
@@ -1459,6 +1558,11 @@ private struct DrawingEditorView: View {
             CanvasStore.documentStroke($0, width: project.width, height: project.height)
         }
         document = doc
+    }
+
+    private func saveAll(forceThumbnail: Bool) {
+        syncDocument()
+        guard var doc = document else { return }
         try? CanvasDocumentStore.save(&doc)
         if forceThumbnail || Date().timeIntervalSince(lastThumbnailTime) > 1.5 {
             lastThumbnailTime = Date()
@@ -1484,7 +1588,15 @@ private struct DrawingEditorView: View {
                 showTransform = true
             }
             Spacer(minLength: 10)
-            Text(project.name).font(.subheadline.weight(.medium)).lineLimit(1).foregroundStyle(.white.opacity(0.72))
+            Button {
+                renameProjectText = projectName
+                showRenameProject = true
+            } label: {
+                Text(projectName.isEmpty ? project.name : projectName)
+                    .font(.subheadline.weight(.medium)).lineLimit(1)
+                    .foregroundStyle(.white.opacity(0.72))
+            }
+            .accessibilityLabel("Rename project")
             if isLayerLocked {
                 Image(systemName: "lock.fill").font(.caption).foregroundStyle(DBTheme.ice).padding(.leading, 6)
             }
@@ -1606,9 +1718,6 @@ private struct DrawingEditorView: View {
         GeometryReader { proxy in
             ZStack {
                 backgroundColor
-                if let importedImage {
-                    Image(uiImage: importedImage).resizable().allowsHitTesting(false)
-                }
                 Canvas { context, size in
                     context.scaleBy(x: size.width / CGFloat(max(project.width, 1)),
                                     y: size.height / CGFloat(max(project.height, 1)))
@@ -1643,7 +1752,7 @@ private struct DrawingEditorView: View {
                                        onTwoFingerTap: { performGestureAction(gestureSettings.twoFingerTap) },
                                        onThreeFingerTap: { performGestureAction(gestureSettings.threeFingerTap) })
                     .allowsHitTesting(false)
-                if strokes.isEmpty && activeStroke == nil && importedImage == nil {
+                if strokes.isEmpty && activeStroke == nil && !hasAnyLayerImage {
                     VStack(spacing: 8) {
                         Image(systemName: "scribble.variable").font(.system(size: 36, weight: .ultraLight))
                         Text("Your canvas").font(.headline)
@@ -1704,10 +1813,19 @@ private struct DrawingEditorView: View {
                 if layer.isClippingMask, index > 0 {
                     let below = document.layers[index - 1]
                     var clip = Path()
+                    if below.imagePNG != nil {
+                        clip.addRect(CGRect(x: 0, y: 0, width: CGFloat(max(project.width, 1)),
+                                            height: CGFloat(max(project.height, 1))))
+                    }
                     for stroke in layerStrokes(below, document: document) where !stroke.erased {
                         clip.addPath(stroke.silhouettePath)
                     }
                     layerContext.clip(to: clip)
+                }
+                if let image = layerImages[layer.id] {
+                    layerContext.draw(Image(uiImage: image),
+                                      in: CGRect(x: 0, y: 0, width: CGFloat(max(project.width, 1)),
+                                                 height: CGFloat(max(project.height, 1))))
                 }
                 if layer.id == document.selectedLayerID {
                     for stroke in strokes { drawStroke(stroke, in: layerContext) }
@@ -1764,8 +1882,7 @@ private struct DrawingEditorView: View {
                     }
                 }
             } else {
-                undoStack.append(strokes)
-                redoStack.removeAll()
+                pushUndo()
             }
             lastDocumentPoint = point
             return
@@ -1783,16 +1900,14 @@ private struct DrawingEditorView: View {
             lastSignificantMoveTime = Date()
             switch tool {
             case .brush, .eraser:
-                undoStack.append(strokes)
-                redoStack.removeAll()
+                pushUndo()
                 let erase = tool == .eraser
                 activeStroke = Stroke(points: [point], color: erase ? .white : color,
                                       width: CGFloat(erase ? brushSize * 2.4 * scale : brushSize * scale),
                                       erased: erase, opacity: opacity / 100, brush: brush)
             case .smudge:
                 if let sampled = sampleColor(at: point, radius: brushSize * scale * 2.2) {
-                    undoStack.append(strokes)
-                    redoStack.removeAll()
+                    pushUndo()
                     activeStroke = Stroke(points: [point], color: sampled,
                                           width: CGFloat(brushSize * 1.8 * scale),
                                           erased: false, opacity: 0.28, brush: .watercolor)
@@ -1883,8 +1998,8 @@ private struct DrawingEditorView: View {
     /// top layers first. Returns nil when there is no paint underneath.
     private func sampleColor(at point: CGPoint, radius: Double) -> Color? {
         guard let document else { return nil }
-        var best: (distance: CGFloat, color: Color)?
         for layer in document.layers.reversed() where layer.isVisible {
+            var best: (distance: CGFloat, color: Color)?
             for stroke in layerStrokes(layer, document: document) where !stroke.erased {
                 for strokePoint in stroke.points {
                     let distance = hypot(strokePoint.x - point.x, strokePoint.y - point.y)
@@ -1894,22 +2009,21 @@ private struct DrawingEditorView: View {
                     }
                 }
             }
-            if best != nil { break }
+            if let best { return best.color }
+            if let image = layerImages[layer.id],
+               point.x >= 0, point.y >= 0,
+               point.x <= CGFloat(project.width), point.y <= CGFloat(project.height),
+               let pixel = DocumentRenderer.samplePixel(image,
+                                                        normalizedX: point.x / CGFloat(max(project.width, 1)),
+                                                        normalizedY: point.y / CGFloat(max(project.height, 1))) {
+                return pixel
+            }
         }
-        return best?.color
+        return nil
     }
 
     private func pickColor(at point: CGPoint, radius: Double) {
-        if let sampled = sampleColor(at: point, radius: radius) {
-            color = sampled
-        } else if let importedImage,
-                  let pixel = DocumentRenderer.samplePixel(importedImage,
-                                                           normalizedX: point.x / CGFloat(max(project.width, 1)),
-                                                           normalizedY: point.y / CGFloat(max(project.height, 1))) {
-            color = pixel
-        } else {
-            color = backgroundColor
-        }
+        color = sampleColor(at: point, radius: radius) ?? backgroundColor
     }
 
     // MARK: QuickShape, alpha lock, selection, ColorDrop
@@ -1958,6 +2072,7 @@ private struct DrawingEditorView: View {
     /// Alpha lock approximation: keep only the new points that land on paint
     /// already present in this layer.
     private func alphaLockFiltered(_ stroke: Stroke) -> [CGPoint] {
+        if selectedLayer?.imagePNG != nil { return stroke.points }
         let existing = strokes.filter { !$0.erased }
         guard !existing.isEmpty else { return [] }
         return stroke.points.filter { point in
@@ -2012,8 +2127,7 @@ private struct DrawingEditorView: View {
 
     private func deleteSelection() {
         guard !isLayerLocked else { return }
-        undoStack.append(strokes)
-        redoStack.removeAll()
+        pushUndo()
         strokes.removeAll { selectedStrokeIDs.contains($0.id) }
         selectedStrokeIDs.removeAll()
     }
@@ -2035,8 +2149,7 @@ private struct DrawingEditorView: View {
                    < max(stroke.width * 2, CGFloat(project.width) * 0.02)
                return closed && pointInPolygon(point, polygon: stroke.points)
            }) {
-            undoStack.append(strokes)
-            redoStack.removeAll()
+            pushUndo()
             strokes.append(Stroke(points: shape.points, color: color, width: shape.width,
                                   opacity: opacity / 100, brush: brush, filled: true))
             return
@@ -2188,28 +2301,74 @@ private struct DrawingEditorView: View {
 
     // MARK: Editing operations
 
+    /// Records the selected layer's current strokes before an edit.
+    private func pushUndo() {
+        guard let document else { return }
+        undoStack.append(UndoEntry(layerID: document.selectedLayerID, strokes: strokes))
+        redoStack.removeAll()
+    }
+
     private func undo() {
-        guard let previous = undoStack.popLast() else { return }
-        redoStack.append(strokes)
-        strokes = previous
+        guard let entry = undoStack.popLast() else { return }
+        applyHistory(entry, pushingTo: &redoStack, isUndo: true)
     }
 
     private func redo() {
-        guard let next = redoStack.popLast() else { return }
-        undoStack.append(strokes)
-        strokes = next
+        guard let entry = redoStack.popLast() else { return }
+        applyHistory(entry, pushingTo: &undoStack, isUndo: false)
+    }
+
+    /// Applies one history entry. The current state of the entry's layer is
+    /// pushed onto the opposite stack first, so undo/redo round-trip even
+    /// across layer switches. Entries for deleted layers are discarded.
+    private func applyHistory(_ entry: UndoEntry, pushingTo opposite: inout [UndoEntry], isUndo: Bool) {
+        syncDocument()
+        guard var doc = document else { return }
+        if let snapshot = entry.documentSnapshot {
+            opposite.append(UndoEntry(layerID: doc.selectedLayerID, strokes: strokes,
+                                      documentSnapshot: doc))
+            doc = snapshot
+            document = doc
+            refreshLayerImages(doc)
+            strokes = editorStrokes(for: doc)
+            try? CanvasDocumentStore.save(&doc)
+            saveAll(forceThumbnail: true)
+            return
+        }
+        guard doc.layers.contains(where: { $0.id == entry.layerID }) else {
+            // Layer was deleted after this edit; drop the entry and try older.
+            if isUndo { undo() } else { redo() }
+            return
+        }
+        let currentStrokes: [Stroke]
+        if entry.layerID == doc.selectedLayerID {
+            currentStrokes = strokes
+        } else if let layer = doc.layers.first(where: { $0.id == entry.layerID }) {
+            currentStrokes = layer.strokes.map {
+                CanvasStore.editorStroke($0, layerOpacity: 1, width: project.width, height: project.height)
+            }
+        } else {
+            currentStrokes = []
+        }
+        opposite.append(UndoEntry(layerID: entry.layerID, strokes: currentStrokes))
+        doc.selectedLayerID = entry.layerID
+        document = doc
+        strokes = entry.strokes
+        saveAll(forceThumbnail: false)
     }
 
     private func clear() {
         guard !strokes.isEmpty, !isLayerLocked else { return }
-        undoStack.append(strokes)
-        redoStack.removeAll()
+        pushUndo()
         strokes.removeAll()
     }
 
     private func flipCanvas(horizontal: Bool) {
         saveAll(forceThumbnail: false)
         guard var doc = document else { return }
+        undoStack.append(UndoEntry(layerID: doc.selectedLayerID, strokes: strokes,
+                                   documentSnapshot: doc))
+        redoStack.removeAll()
         for layerIndex in doc.layers.indices {
             for strokeIndex in doc.layers[layerIndex].strokes.indices {
                 doc.layers[layerIndex].strokes[strokeIndex].points =
@@ -2219,14 +2378,14 @@ private struct DrawingEditorView: View {
                     }
             }
         }
-        if let importedImage {
-            let flipped = flippedImage(importedImage, horizontal: horizontal)
-            doc.importedImagePNG = flipped.pngData()
+        for layerIndex in doc.layers.indices {
+            if let data = doc.layers[layerIndex].imagePNG, let image = UIImage(data: data) {
+                doc.layers[layerIndex].imagePNG = flippedImage(image, horizontal: horizontal).pngData()
+            }
         }
         document = doc
         try? CanvasDocumentStore.save(&doc)
         reloadFromDisk()
-        undoStack.removeAll(); redoStack.removeAll()
         saveAll(forceThumbnail: true)
     }
 
@@ -2250,8 +2409,7 @@ private struct DrawingEditorView: View {
 
     private func flipLayer(horizontal: Bool) {
         guard !isLayerLocked else { return }
-        undoStack.append(strokes)
-        redoStack.removeAll()
+        pushUndo()
         for index in strokes.indices {
             strokes[index].points = strokes[index].points.map { point in
                 horizontal ? CGPoint(x: CGFloat(project.width) - point.x, y: point.y)
@@ -2263,8 +2421,7 @@ private struct DrawingEditorView: View {
 
     private func applyTransformScale() {
         guard !isLayerLocked, transformScale != 1 else { return }
-        undoStack.append(strokes)
-        redoStack.removeAll()
+        pushUndo()
         let center = CGPoint(x: CGFloat(project.width) / 2, y: CGFloat(project.height) / 2)
         let factor = CGFloat(transformScale)
         for index in strokes.indices {
@@ -2285,8 +2442,7 @@ private struct DrawingEditorView: View {
             document = doc
         }
         if !isLayerLocked && (adjHue != 0 || adjSaturation != 0 || adjBrightness != 0) {
-            undoStack.append(strokes)
-            redoStack.removeAll()
+            pushUndo()
             for strokeIndex in strokes.indices where !strokes[strokeIndex].erased {
                 strokes[strokeIndex].color = adjustedColor(strokes[strokeIndex].color)
             }
@@ -2307,26 +2463,34 @@ private struct DrawingEditorView: View {
         return Color(UIColor(hue: newHue, saturation: newSaturation, brightness: newBrightness, alpha: alpha))
     }
 
-    private func insertPhoto(_ image: UIImage) {
-        guard var doc = document else { return }
-        doc.importedImagePNG = image.pngData()
+    /// Adds a full-canvas image as a new layer above the selected one and
+    /// selects it, like Procreate's Insert Photo.
+    private func addImageLayer(_ image: UIImage, name: String) {
+        saveAll(forceThumbnail: false)
+        guard var doc = document, doc.layers.count < doc.maximumLayers else { return }
+        let layer = CanvasLayer(name: name, imagePNG: image.pngData())
+        let selectedIndex = doc.layers.firstIndex(where: { $0.id == doc.selectedLayerID }) ?? (doc.layers.count - 1)
+        doc.layers.insert(layer, at: min(selectedIndex + 1, doc.layers.count))
+        doc.selectedLayerID = layer.id
         document = doc
-        importedImage = image
+        refreshLayerImages(doc)
+        strokes = []
         saveAll(forceThumbnail: true)
+    }
+
+    private func insertPhoto(_ image: UIImage) {
+        addImageLayer(image, name: "Imported image")
     }
 
     private func addText(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, var doc = document else { return }
+        guard !trimmed.isEmpty, document != nil else { return }
         let size = CGSize(width: CGFloat(max(project.width, 1)), height: CGFloat(max(project.height, 1)))
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = false
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
         let composite = renderer.image { _ in
-            if let importedImage {
-                importedImage.draw(in: CGRect(origin: .zero, size: size))
-            }
             let fontSize = max(size.width * 0.08, 24)
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: UIFont.systemFont(ofSize: fontSize, weight: .bold),
@@ -2337,17 +2501,14 @@ private struct DrawingEditorView: View {
                                  y: (size.height - textSize.height) / 2)
             (trimmed as NSString).draw(at: origin, withAttributes: attributes)
         }
-        doc.importedImagePNG = composite.pngData()
-        document = doc
-        importedImage = composite
-        saveAll(forceThumbnail: true)
+        addImageLayer(composite, name: "Text")
     }
 
     // MARK: Export
 
     private func exportCNVS() {
         saveAll(forceThumbnail: false)
-        guard let document, let payload = SharePayload.cnvs(document: document, name: project.name) else { return }
+        guard let document, let payload = SharePayload.cnvs(document: document, name: projectName.isEmpty ? project.name : projectName) else { return }
         onExport(payload)
     }
 
@@ -2401,103 +2562,162 @@ private struct LayersSheet: View {
     let onAdd: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var document: CanvasDocument?
+    /// Display order: top layer first (reverse of document order).
+    @State private var displayLayers: [CanvasLayer] = []
     @State private var renameTarget: UUID?
     @State private var renameText = ""
     @State private var expandedLayerID: UUID?
 
-    private func reload() { document = CanvasStore.loadDocument(projectID,width:width,height:height) }
+    private func reload() {
+        document = CanvasStore.loadDocument(projectID, width: width, height: height)
+        displayLayers = Array((document?.layers ?? []).reversed())
+    }
 
     var body: some View {
         NavigationStack {
             List {
                 if let document {
                     Section {
-                        ForEach(document.layers.reversed()) { layer in
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing:10) {
-                                    Button { CanvasStore.setLayerVisibility(projectID,layerID:layer.id,visible:!layer.isVisible); reload() } label: {
-                                        Image(systemName:layer.isVisible ? "eye" : "eye.slash")
-                                            .foregroundStyle(layer.isVisible ? DBTheme.ice : .secondary)
-                                            .frame(width:28)
-                                    }.buttonStyle(.plain)
-                                    Button { onSelect(layer.id); dismiss() } label: {
-                                        VStack(alignment:.leading,spacing:3) {
-                                            HStack(spacing: 5) {
-                                                Text(layer.name).font(.body.weight(document.selectedLayerID == layer.id ? .semibold : .regular))
-                                                if layer.locked { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(DBTheme.ice) }
-                                                if layer.alphaLocked { Image(systemName: "a.square").font(.caption2).foregroundStyle(DBTheme.ice) }
-                                                if layer.isClippingMask { Image(systemName: "arrow.turn.down.right").font(.caption2).foregroundStyle(DBTheme.ice) }
-                                            }
-                                            Text("\(layer.strokes.count) strokes · \(Int(layer.opacity*100))%").font(.caption).foregroundStyle(.secondary)
-                                        }.frame(maxWidth:.infinity,alignment:.leading)
-                                    }.buttonStyle(.plain)
-                                    if document.selectedLayerID == layer.id { Image(systemName:"checkmark.circle.fill").foregroundStyle(DBTheme.blue) }
-                                    Button {
-                                        expandedLayerID = expandedLayerID == layer.id ? nil : layer.id
-                                    } label: {
-                                        Image(systemName: expandedLayerID == layer.id ? "chevron.up" : "chevron.down")
-                                            .font(.caption).foregroundStyle(.secondary).frame(width: 28)
-                                    }.buttonStyle(.plain)
-                                }
-                                if expandedLayerID == layer.id {
-                                    HStack(spacing: 10) {
-                                        Text("Opacity").font(.caption).foregroundStyle(.secondary)
-                                        Slider(value: Binding(
-                                            get: { layer.opacity },
-                                            set: { CanvasStore.setLayerOpacity(projectID, layerID: layer.id, opacity: $0); reload() }
-                                        ), in: 0...1)
-                                        Text("\(Int(layer.opacity * 100))%").font(.caption.monospacedDigit()).frame(width: 40)
-                                    }
-                                }
-                            }
-                            .contextMenu {
-                                Button("Rename") { renameTarget=layer.id; renameText=layer.name }
-                                Button("Duplicate") { CanvasStore.duplicateLayer(projectID,layerID:layer.id); reload() }
-                                Button("Merge down") { CanvasStore.mergeLayerDown(projectID,layerID:layer.id); reload() }
-                                    .disabled(document.layers.first?.id == layer.id)
-                                Button("Move up") { CanvasStore.moveLayer(projectID,layerID:layer.id,offset:1); reload() }
-                                Button("Move down") { CanvasStore.moveLayer(projectID,layerID:layer.id,offset:-1); reload() }
-                                Divider()
-                                Button(layer.locked ? "Unlock" : "Lock") {
-                                    CanvasStore.toggleLayerFlag(projectID,layerID:layer.id,flag:"lock"); reload()
-                                }
-                                Button(layer.alphaLocked ? "Alpha lock off" : "Alpha lock") {
-                                    CanvasStore.toggleLayerFlag(projectID,layerID:layer.id,flag:"alpha"); reload()
-                                }
-                                Button(layer.isClippingMask ? "Clipping mask off" : "Clipping mask") {
-                                    CanvasStore.toggleLayerFlag(projectID,layerID:layer.id,flag:"clip"); reload()
-                                }
-                                Divider()
-                                Button("Delete",role:.destructive) { CanvasStore.removeLayer(projectID,layerID:layer.id); reload() }
-                                    .disabled(document.layers.count <= 1)
-                            }
+                        ForEach(displayLayers) { layer in
+                            layerRow(layer, document: document)
+                                .listRowBackground(
+                                    document.selectedLayerID == layer.id
+                                        ? DBTheme.blue.opacity(0.28)
+                                        : Color.clear
+                                )
                         }
+                        .onMove { source, destination in
+                            displayLayers.move(fromOffsets: source, toOffset: destination)
+                            CanvasStore.setLayerOrder(projectID,
+                                                      orderedIDs: Array(displayLayers.reversed()).map(\.id))
+                            reload()
+                        }
+                        .deleteDisabled(true)
                     } header: {
                         Text("\(document.layers.count) / \(document.maximumLayers) layers")
                     } footer: {
-                        Text("Long-press a layer for duplicate, merge, reorder, lock, alpha lock and clipping mask. The layer limit is estimated from canvas resolution and a conservative memory budget.")
+                        Text("Tap a layer to select it. Drag the handle to reorder. Long-press a layer for duplicate, merge, lock, alpha lock and clipping mask.")
                     }
                 }
             }
+            .environment(\.editMode, .constant(.active))
             .navigationTitle("Layers")
             .toolbar {
-                ToolbarItem(placement:.topBarLeading) { Button("Done") { dismiss() } }
-                ToolbarItem(placement:.topBarTrailing) {
-                    Button { onAdd(); reload() } label: { Image(systemName:"plus") }
+                ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { onAdd(); reload() } label: { Image(systemName: "plus") }
                         .disabled((document?.layers.count ?? 0) >= (document?.maximumLayers ?? 1))
                 }
             }
-            .onAppear(perform:reload)
-            .alert("Rename layer",isPresented:Binding(get:{renameTarget != nil},set:{if !$0 {renameTarget=nil}})) {
-                TextField("Layer name",text:$renameText)
-                Button("Cancel",role:.cancel){renameTarget=nil}
-                Button("Save"){
-                    if let id=renameTarget { CanvasStore.renameLayer(projectID,layerID:id,name:renameText) }
-                    renameTarget=nil; reload()
+            .onAppear(perform: reload)
+            .alert("Rename layer", isPresented: Binding(get: { renameTarget != nil },
+                                                        set: { if !$0 { renameTarget = nil } })) {
+                TextField("Layer name", text: $renameText)
+                Button("Cancel", role: .cancel) { renameTarget = nil }
+                Button("Save") {
+                    if let id = renameTarget {
+                        CanvasStore.renameLayer(projectID, layerID: id, name: renameText)
+                    }
+                    renameTarget = nil
+                    reload()
                 }
             }
         }
-        .presentationDetents([.medium,.large])
+        .presentationDetents([.medium, .large])
+    }
+
+    @ViewBuilder
+    private func layerRow(_ layer: CanvasLayer, document: CanvasDocument) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Button {
+                    CanvasStore.setLayerVisibility(projectID, layerID: layer.id, visible: !layer.isVisible)
+                    reload()
+                } label: {
+                    Image(systemName: layer.isVisible ? "eye" : "eye.slash")
+                        .foregroundStyle(layer.isVisible ? DBTheme.ice : .secondary)
+                        .frame(width: 28)
+                }
+                .buttonStyle(.plain)
+                if let data = layer.imagePNG, let image = UIImage(data: data) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.2)))
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Text(layer.name)
+                            .font(.body.weight(document.selectedLayerID == layer.id ? .semibold : .regular))
+                        if layer.locked {
+                            Image(systemName: "lock.fill").font(.caption2).foregroundStyle(DBTheme.ice)
+                        }
+                        if layer.alphaLocked {
+                            Image(systemName: "a.square").font(.caption2).foregroundStyle(DBTheme.ice)
+                        }
+                        if layer.isClippingMask {
+                            Image(systemName: "arrow.turn.down.right").font(.caption2).foregroundStyle(DBTheme.ice)
+                        }
+                    }
+                    Text(layer.imagePNG != nil
+                         ? "Image · \(layer.strokes.count) strokes · \(Int(layer.opacity * 100))%"
+                         : "\(layer.strokes.count) strokes · \(Int(layer.opacity * 100))%")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if document.selectedLayerID == layer.id {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(DBTheme.blue)
+                }
+                Button {
+                    expandedLayerID = expandedLayerID == layer.id ? nil : layer.id
+                } label: {
+                    Image(systemName: expandedLayerID == layer.id ? "chevron.up" : "chevron.down")
+                        .font(.caption).foregroundStyle(.secondary).frame(width: 28)
+                }
+                .buttonStyle(.plain)
+            }
+            if expandedLayerID == layer.id {
+                HStack(spacing: 10) {
+                    Text("Opacity").font(.caption).foregroundStyle(.secondary)
+                    Slider(value: Binding(
+                        get: { layer.opacity },
+                        set: { CanvasStore.setLayerOpacity(projectID, layerID: layer.id, opacity: $0); reload() }
+                    ), in: 0...1)
+                    Text("\(Int(layer.opacity * 100))%").font(.caption.monospacedDigit()).frame(width: 40)
+                }
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            // Select in place; the sheet stays open until Done.
+            onSelect(layer.id)
+            reload()
+        }
+        .contextMenu {
+            Button("Rename") { renameTarget = layer.id; renameText = layer.name }
+            Button("Duplicate") { CanvasStore.duplicateLayer(projectID, layerID: layer.id); reload() }
+            Button("Merge down") { CanvasStore.mergeLayerDown(projectID, layerID: layer.id); reload() }
+                .disabled(document.layers.first?.id == layer.id)
+            Button("Move up") { CanvasStore.moveLayer(projectID, layerID: layer.id, offset: 1); reload() }
+            Button("Move down") { CanvasStore.moveLayer(projectID, layerID: layer.id, offset: -1); reload() }
+            Divider()
+            Button(layer.locked ? "Unlock" : "Lock") {
+                CanvasStore.toggleLayerFlag(projectID, layerID: layer.id, flag: "lock"); reload()
+            }
+            Button(layer.alphaLocked ? "Alpha lock off" : "Alpha lock") {
+                CanvasStore.toggleLayerFlag(projectID, layerID: layer.id, flag: "alpha"); reload()
+            }
+            Button(layer.isClippingMask ? "Clipping mask off" : "Clipping mask") {
+                CanvasStore.toggleLayerFlag(projectID, layerID: layer.id, flag: "clip"); reload()
+            }
+            Divider()
+            Button("Delete", role: .destructive) {
+                CanvasStore.removeLayer(projectID, layerID: layer.id); reload()
+            }
+            .disabled(document.layers.count <= 1)
+        }
     }
 }
 
