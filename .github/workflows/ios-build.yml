@@ -57,7 +57,7 @@ jobs:
       - name: Package unsigned IPA for LiveContainer
         run: |
           set -e
-          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/DreamByteCanvas.app"
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/DreamByte Canvas.app"
           test -d "$APP_PATH"
           mkdir -p build/IPA/Payload
           cp -R "$APP_PATH" build/IPA/Payload/
