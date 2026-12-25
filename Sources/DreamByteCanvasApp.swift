@@ -91,6 +91,32 @@ private enum CanvasStore {
   catch { var doc=CanvasDocument(id:destination,name:name,width:1024,height:1024); try? CanvasDocumentStore.save(&doc) }
  }
  static func deleteDocument(_ id:UUID) { try? CanvasDocumentStore.delete(id:id) }
+ static func loadDocument(_ id:UUID,width:Int,height:Int)->CanvasDocument {
+  (try? CanvasDocumentStore.load(id:id)) ?? CanvasDocument(id:id,name:"Untitled Artwork",width:width,height:height)
+ }
+ static func addLayer(_ id:UUID,width:Int,height:Int)->Bool {
+  var doc=loadDocument(id,width:width,height:height)
+  guard doc.addLayer() else{return false}
+  try? CanvasDocumentStore.save(&doc); return true
+ }
+ static func selectLayer(_ id:UUID,layerID:UUID) {
+  var doc=loadDocument(id,width:1,height:1)
+  guard doc.layers.contains(where:{$0.id == layerID}) else{return}
+  doc.selectedLayerID=layerID; try? CanvasDocumentStore.save(&doc)
+ }
+ static func removeLayer(_ id:UUID,layerID:UUID) {
+  var doc=loadDocument(id,width:1,height:1); doc.removeLayer(layerID); try? CanvasDocumentStore.save(&doc)
+ }
+ static func setLayerVisibility(_ id:UUID,layerID:UUID,visible:Bool) {
+  var doc=loadDocument(id,width:1,height:1)
+  guard let i=doc.layers.firstIndex(where:{$0.id == layerID}) else{return}
+  doc.layers[i].isVisible=visible; try? CanvasDocumentStore.save(&doc)
+ }
+ static func renameLayer(_ id:UUID,layerID:UUID,name:String) {
+  var doc=loadDocument(id,width:1,height:1)
+  guard let i=doc.layers.firstIndex(where:{$0.id == layerID}),!name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return}
+  doc.layers[i].name=name.trimmingCharacters(in:.whitespacesAndNewlines); try? CanvasDocumentStore.save(&doc)
+ }
  static func loadFavorites()->[DBColor] { guard let d=UserDefaults.standard.data(forKey:favoritesKey),let a=try? JSONDecoder().decode([DBColor].self,from:d) else{return []};return a }
  static func saveFavorites(_ a:[DBColor]) { if let d=try? JSONEncoder().encode(a){UserDefaults.standard.set(d,forKey:favoritesKey)} }
 }
@@ -524,7 +550,14 @@ private struct DrawingEditorView: View {
         .onAppear { strokes=CanvasStore.loadStrokes(project.id,width:project.width,height:project.height); favoriteColors=CanvasStore.loadFavorites() }
         .onDisappear { CanvasStore.saveStrokes(strokes,project.id,width:project.width,height:project.height) }
         .onChange(of: strokes.count) { _,_ in CanvasStore.saveStrokes(strokes,project.id,width:project.width,height:project.height) }
-        .sheet(isPresented: $showLayers) { LayersSheet(count: max(1, 1), addLayer: {}) }
+         .sheet(isPresented: $showLayers) {
+            LayersSheet(projectID:project.id,width:project.width,height:project.height,onSelect:{ layerID in
+                CanvasStore.saveStrokes(strokes,project.id,width:project.width,height:project.height)
+                CanvasStore.selectLayer(project.id,layerID:layerID)
+                strokes=CanvasStore.loadStrokes(project.id,width:project.width,height:project.height)
+                undoStack.removeAll(); redoStack.removeAll()
+            },onAdd:{ _ = CanvasStore.addLayer(project.id,width:project.width,height:project.height) })
+        }
         .sheet(isPresented: $showColorPicker) {
             NavigationStack {
                 VStack(alignment:.leading,spacing:14){
@@ -765,29 +798,70 @@ private struct DBVerticalSlider: View {
 }
 
 private struct LayersSheet: View {
-    let count: Int
-    let addLayer: () -> Void
+    let projectID: UUID
+    let width: Int
+    let height: Int
+    let onSelect: (UUID) -> Void
+    let onAdd: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var document: CanvasDocument?
+    @State private var renameTarget: UUID?
+    @State private var renameText = ""
+
+    private func reload() { document = CanvasStore.loadDocument(projectID,width:width,height:height) }
+
     var body: some View {
         NavigationStack {
             List {
-                HStack {
-                    Image(systemName: "eye").foregroundStyle(DBTheme.ice)
-                    VStack(alignment: .leading) {
-                        Text("Layer 1").font(.body.weight(.semibold))
-                        Text("Drawing layer").font(.caption).foregroundStyle(.secondary)
+                if let document {
+                    Section {
+                        ForEach(document.layers.reversed()) { layer in
+                            HStack(spacing:10) {
+                                Button { CanvasStore.setLayerVisibility(projectID,layerID:layer.id,visible:!layer.isVisible); reload() } label: {
+                                    Image(systemName:layer.isVisible ? "eye" : "eye.slash")
+                                        .foregroundStyle(layer.isVisible ? DBTheme.ice : .secondary)
+                                        .frame(width:28)
+                                }.buttonStyle(.plain)
+                                Button { onSelect(layer.id); dismiss() } label: {
+                                    VStack(alignment:.leading,spacing:3) {
+                                        Text(layer.name).font(.body.weight(document.selectedLayerID == layer.id ? .semibold : .regular))
+                                        Text("\(layer.strokes.count) strokes · \(Int(layer.opacity*100))%").font(.caption).foregroundStyle(.secondary)
+                                    }.frame(maxWidth:.infinity,alignment:.leading)
+                                }.buttonStyle(.plain)
+                                if document.selectedLayerID == layer.id { Image(systemName:"checkmark.circle.fill").foregroundStyle(DBTheme.blue) }
+                            }
+                            .contextMenu {
+                                Button("Rename") { renameTarget=layer.id; renameText=layer.name }
+                                Button("Delete",role:.destructive) { CanvasStore.removeLayer(projectID,layerID:layer.id); reload() }
+                                    .disabled(document.layers.count <= 1)
+                            }
+                        }
+                    } header: {
+                        Text("\(document.layers.count) / \(document.maximumLayers) layers")
+                    } footer: {
+                        Text("The layer limit is estimated from canvas resolution and a conservative memory budget. Larger canvases allow fewer layers.")
                     }
-                    Spacer()
-                    Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Layers")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) { Button(action: addLayer) { Image(systemName: "plus") } }
+                ToolbarItem(placement:.topBarLeading) { Button("Done") { dismiss() } }
+                ToolbarItem(placement:.topBarTrailing) {
+                    Button { onAdd(); reload() } label: { Image(systemName:"plus") }
+                        .disabled((document?.layers.count ?? 0) >= (document?.maximumLayers ?? 1))
+                }
+            }
+            .onAppear(perform:reload)
+            .alert("Rename layer",isPresented:Binding(get:{renameTarget != nil},set:{if !$0 {renameTarget=nil}})) {
+                TextField("Layer name",text:$renameText)
+                Button("Cancel",role:.cancel){renameTarget=nil}
+                Button("Save"){
+                    if let id=renameTarget { CanvasStore.renameLayer(projectID,layerID:id,name:renameText) }
+                    renameTarget=nil; reload()
+                }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium,.large])
     }
 }
 
