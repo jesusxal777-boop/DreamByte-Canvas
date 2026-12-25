@@ -502,7 +502,8 @@ private struct ViewportGestureObserver: UIViewRepresentable {
         private func emit() {
             guard let canvasView else { return }
             let scale = pinch?.scale ?? 1
-            let translation = pan?.translation(in: canvasView) ?? .zero
+            let panTranslation = pan?.translation(in: canvasView) ?? .zero
+            let translation = CGSize(width: panTranslation.x, height: panTranslation.y)
             let center = pinch?.location(in: canvasView)
                 ?? CGPoint(x: canvasView.bounds.midX, y: canvasView.bounds.midY)
             onChanged(scale, translation, center)
