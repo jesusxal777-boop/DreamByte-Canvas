@@ -64,8 +64,33 @@ private enum CanvasStore {
  static func strokeURL(_ id:UUID)->URL { let base=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]; let dir=base.appendingPathComponent("DreamByteCanvas",isDirectory:true); try? FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true); return dir.appendingPathComponent("\(id.uuidString).json") }
  static func loadProjects()->[CanvasProject]? { guard let d=UserDefaults.standard.data(forKey:key),let a=try? JSONDecoder().decode([ProjectArchive].self,from:d) else{return nil}; return a.map{CanvasProject(id:$0.id,name:$0.name,width:$0.width,height:$0.height,tint:$0.tint.color,preview:$0.preview.flatMap{UIImage(data:$0)},updated:$0.updated)} }
  static func saveProjects(_ p:[CanvasProject]) { let a=p.map{ProjectArchive(id:$0.id,name:$0.name,width:$0.width,height:$0.height,tint:DBColor($0.tint),preview:$0.preview?.pngData(),updated:$0.updated)}; if let d=try? JSONEncoder().encode(a){UserDefaults.standard.set(d,forKey:key)} }
- static func loadStrokes(_ id:UUID)->[Stroke] { guard let d=try? Data(contentsOf:strokeURL(id)),let a=try? JSONDecoder().decode([StrokeArchive].self,from:d) else{return []}; return a.map{var s=Stroke(points:$0.points,color:$0.color.color,width:$0.width,erased:$0.erased,opacity:$0.opacity);s.id=$0.id;return s} }
- static func saveStrokes(_ s:[Stroke],_ id:UUID) { let a=s.map{StrokeArchive(id:$0.id,points:$0.points,color:DBColor($0.color),width:$0.width,erased:$0.erased,opacity:$0.opacity)}; if let d=try? JSONEncoder().encode(a){try? d.write(to:strokeURL(id),options:.atomic)} }
+ static func loadStrokes(_ id:UUID, width:Int, height:Int)->[Stroke] {
+  if let document = try? CanvasDocumentStore.load(id:id),
+     let layer = document.layers.first(where:{$0.id == document.selectedLayerID}) ?? document.layers.first {
+   return layer.strokes.map { item in
+    var stroke=Stroke(points:item.points.map{CGPoint(x:$0.x*Double(width),y:$0.y*Double(height))},color:Color(red:item.red,green:item.green,blue:item.blue).opacity(item.alpha),width:CGFloat(item.width),erased:item.isEraser,opacity:item.opacity)
+    stroke.id=item.id
+    return stroke
+   }
+  }
+  guard let d=try? Data(contentsOf:strokeURL(id)),let a=try? JSONDecoder().decode([StrokeArchive].self,from:d) else{return []}
+  return a.map{var item=Stroke(points:$0.points,color:$0.color.color,width:$0.width,erased:$0.erased,opacity:$0.opacity);item.id=$0.id;return item}
+ }
+ static func saveStrokes(_ strokes:[Stroke],_ id:UUID,width:Int,height:Int) {
+  var document=(try? CanvasDocumentStore.load(id:id)) ?? CanvasDocument(id:id,name:"Untitled Artwork",width:width,height:height)
+  if document.layers.isEmpty { document.layers=[CanvasLayer(name:"Layer 1")]; document.selectedLayerID=document.layers[0].id }
+  let index=document.layers.firstIndex(where:{$0.id == document.selectedLayerID}) ?? 0
+  document.layers[index].strokes=strokes.map { stroke in
+   let u=UIColor(stroke.color); var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=1;u.getRed(&r,green:&g,blue:&b,alpha:&a)
+   return CanvasDocumentStroke(id:stroke.id,points:stroke.points.map{CanvasDocumentPoint(x:Double($0.x)/Double(max(width,1)),y:Double($0.y)/Double(max(height,1)))},red:Double(r),green:Double(g),blue:Double(b),alpha:Double(a),width:Double(stroke.width),opacity:stroke.opacity,brush:"pencil",isEraser:stroke.erased)
+  }
+  try? CanvasDocumentStore.save(&document)
+ }
+ static func duplicateDocument(from source:UUID,to destination:UUID,name:String) {
+  do { try CanvasDocumentStore.duplicate(source,newID:destination,newName:name) }
+  catch { var doc=CanvasDocument(id:destination,name:name,width:1024,height:1024); try? CanvasDocumentStore.save(&doc) }
+ }
+ static func deleteDocument(_ id:UUID) { try? CanvasDocumentStore.delete(id:id) }
  static func loadFavorites()->[DBColor] { guard let d=UserDefaults.standard.data(forKey:favoritesKey),let a=try? JSONDecoder().decode([DBColor].self,from:d) else{return []};return a }
  static func saveFavorites(_ a:[DBColor]) { if let d=try? JSONEncoder().encode(a){UserDefaults.standard.set(d,forKey:favoritesKey)} }
 }
@@ -141,16 +166,7 @@ private struct Preset: Identifiable {
 }
 
 struct DreamByteRootView: View {
-    @State private var projects: [CanvasProject] = [
-        CanvasProject(name: "Aurora Dreams", width: 2732, height: 2048, tint: Color(red: 0.20, green: 0.34, blue: 0.95)),
-        CanvasProject(name: "Little Fox", width: 1800, height: 2400, tint: Color(red: 0.16, green: 0.48, blue: 0.35)),
-        CanvasProject(name: "Soft Shapes", width: 2048, height: 2048, tint: Color(red: 0.93, green: 0.73, blue: 0.32)),
-        CanvasProject(name: "Ocean Notes", width: 4200, height: 3000, tint: Color(red: 0.12, green: 0.52, blue: 0.92)),
-        CanvasProject(name: "Avocado Study", width: 1800, height: 2400, tint: Color(red: 0.52, green: 0.68, blue: 0.24)),
-        CanvasProject(name: "Citrus", width: 1800, height: 2400, tint: Color.orange),
-        CanvasProject(name: "Tiny Planet", width: 1800, height: 2400, tint: Color(red: 0.43, green: 0.28, blue: 0.85)),
-        CanvasProject(name: "Cactus Study", width: 1800, height: 2400, tint: Color(red: 0.20, green: 0.46, blue: 0.30))
-    ]
+    @State private var projects: [CanvasProject] = []
     @State private var selectedIDs: Set<UUID> = []
     @State private var selectionMode = false
     @State private var activeProject: CanvasProject?
@@ -186,6 +202,8 @@ struct DreamByteRootView: View {
         .sheet(isPresented: $showNewCanvas) {
             NewCanvasSheet { preset in
                 let project = CanvasProject(name: "Untitled Artwork", width: preset.width, height: preset.height)
+                var document = CanvasDocument(id: project.id, name: project.name, width: project.width, height: project.height)
+                try? CanvasDocumentStore.save(&document)
                 projects.insert(project, at: 0)
                 CanvasStore.saveProjects(projects)
                 activeProject = project
@@ -209,6 +227,8 @@ struct DreamByteRootView: View {
                 guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { continue }
                 let size = image.size
                 let project = CanvasProject(name: url.deletingPathExtension().lastPathComponent, width: Int(size.width), height: Int(size.height), tint: DBTheme.blue, preview: image)
+                var document = CanvasDocument(id: project.id, name: project.name, width: project.width, height: project.height, importedImagePNG: image.pngData())
+                try? CanvasDocumentStore.save(&document)
                 projects.insert(project, at: 0)
             }
             CanvasStore.saveProjects(projects)
@@ -300,8 +320,11 @@ struct DreamByteRootView: View {
     }
 
     private func duplicateSelected() {
-        let copies = projects.filter { selectedIDs.contains($0.id) }.map {
-            CanvasProject(name: $0.name + " Copy", width: $0.width, height: $0.height, tint: $0.tint, preview: $0.preview)
+        let originals = projects.filter { selectedIDs.contains($0.id) }
+        let copies = originals.map { original -> CanvasProject in
+            let copy = CanvasProject(name: original.name + " Copy", width: original.width, height: original.height, tint: original.tint, preview: original.preview)
+            CanvasStore.duplicateDocument(from: original.id, to: copy.id, name: copy.name)
+            return copy
         }
         projects.insert(contentsOf: copies, at: 0)
         CanvasStore.saveProjects(projects)
@@ -310,6 +333,7 @@ struct DreamByteRootView: View {
     }
 
     private func deleteSelected() {
+        for project in projects where selectedIDs.contains(project.id) { CanvasStore.deleteDocument(project.id) }
         projects.removeAll { selectedIDs.contains($0.id) }
         CanvasStore.saveProjects(projects)
         selectedIDs.removeAll()
@@ -497,9 +521,9 @@ private struct DrawingEditorView: View {
             .padding(10)
         }
         .background(DBTheme.navy.ignoresSafeArea())
-        .onAppear { strokes=CanvasStore.loadStrokes(project.id); favoriteColors=CanvasStore.loadFavorites() }
-        .onDisappear { CanvasStore.saveStrokes(strokes,project.id) }
-        .onChange(of: strokes.count) { _,_ in CanvasStore.saveStrokes(strokes,project.id) }
+        .onAppear { strokes=CanvasStore.loadStrokes(project.id,width:project.width,height:project.height); favoriteColors=CanvasStore.loadFavorites() }
+        .onDisappear { CanvasStore.saveStrokes(strokes,project.id,width:project.width,height:project.height) }
+        .onChange(of: strokes.count) { _,_ in CanvasStore.saveStrokes(strokes,project.id,width:project.width,height:project.height) }
         .sheet(isPresented: $showLayers) { LayersSheet(count: max(1, 1), addLayer: {}) }
         .sheet(isPresented: $showColorPicker) {
             NavigationStack {
