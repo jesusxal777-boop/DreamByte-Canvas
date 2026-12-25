@@ -17,9 +17,19 @@ jobs:
 
       - name: Select Xcode 26
         run: |
-          XCODE_PATH=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | head -n 1)
+          set -e
+          XCODE_PATH=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' -print | sort -V | tail -n 1)
+          if [ -z "$XCODE_PATH" ]; then
+            XCODE_PATH="/Applications/Xcode.app"
+          fi
           sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
           xcodebuild -version
+
+      - name: Install iOS 26 platform SDK
+        run: |
+          set -e
+          xcodebuild -downloadPlatform iOS
+          xcodebuild -showsdks
 
       - name: Install XcodeGen
         run: brew install xcodegen
