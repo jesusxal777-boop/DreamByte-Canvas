@@ -279,7 +279,7 @@ private enum LayerBlendMode: String, CaseIterable, Identifiable {
         case .luminosity: return "L"
         }
     }
-    var swiftUI: BlendMode {
+    var swiftUI: GraphicsContext.BlendMode {
         switch self {
         case .normal: return .normal
         case .multiply: return .multiply
